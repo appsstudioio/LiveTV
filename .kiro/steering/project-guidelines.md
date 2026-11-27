@@ -19,6 +19,7 @@
 
 - 앱 이름: LiveTV (스토어 표시명 "실시간방송"). 한국 TV·라디오 채널 목록을 보여 주고 선택한 채널의 영상 스트림을 재생하는 iOS/iPadOS 앱이다.
 - 동작 방식: 서버(`BASE_URL`)의 `index.php`(TV 목록) HTML을 `WKWebView`로 로드하고, `SwiftSoup`으로 파싱해 채널 목록(`ChannelListModel`)을 만든다. 채널을 선택하면 해당 링크의 JavaScript를 웹뷰에서 실행하고, 주입한 스크립트(`metaRefreshHandler`)가 `<video>`의 URL을 전달하면 `AVPlayer`로 재생한다. Google Cast로 전송할 수도 있다.
+- 스포츠 채널: 탭바의 두 번째 탭이다. `SPORTS_BASE_URL`의 `broad.php`를 웹뷰로 열어 iframe 주소를 읽고, 그 주소의 경기 목록 HTML(`URLSession`, Referer 필요)을 파싱해 축구(`data-category="1"`)·농구(`"2"`) 경기를 `SportsCategory`로 나눠 보여 준다. 종목은 네비게이션 바 `titleView`의 분할 버튼으로 고르며 서버에 다시 접속하지 않는다. 경기를 선택하면 재생 페이지의 WebRTC 주소를 같은 경로의 HLS(m3u8)로 바꿔 `AVPlayer`로 재생한다. 목록과 재생 주소는 요청할 때마다 `broad.php`부터 새로 읽는다.
 - 언어/프레임워크: Swift 5, UIKit (코드 기반 UI, SnapKit + Then), Combine (MVVM 바인딩).
 - 최소 지원: iOS 26.0 (`IPHONEOS_DEPLOYMENT_TARGET`, 타깃·프로젝트 설정 모두). iPhone·iPad 모두 지원 (`TARGETED_DEVICE_FAMILY = 1,2`). 접는 iPhone인 iPhone Duo도 지원하며, Xcode 27.1(iOS 27.1 SDK)의 iPhone Duo 시뮬레이터로 확인한다. UI는 iOS 26 Liquid Glass 디자인을 따른다(6.4 참고).
 - 저장소: `appsstudioio/LiveTV` (GitHub). 브랜치는 `main`, `develop`, `feature/*` 형태로 사용해 왔다.
@@ -30,7 +31,7 @@
 ```
 LiveTV/
 ├── AppDelegate.swift            # @main. Firebase, Kingfisher, ProgressHUD, GoogleCast 초기화
-├── SceneDelegate.swift          # 모든 기기: MainSplitViewController (좁으면 한 칸으로 접힘)
+├── SceneDelegate.swift          # 모든 기기: MainTabBarController (탭마다 MainSplitViewController, 좁으면 한 칸으로 접힘)
 ├── Common/
 │   ├── BaseControllers/         # BaseViewController(+Extension), BaseNavigationController, BaseWebViewController
 │   ├── BaseModel/               # BaseModel.swift (공통 응답 모델, NotificationList)
@@ -50,6 +51,8 @@ LiveTV/
 └── Views/
     ├── ChannelList/             # 채널 목록. 검색은 Controller의 navigationItem.searchController. Controller / Model / View / ViewModel
     ├── VideoPlayer/             # 영상 재생(AVPlayer, Cast). Controller / Model / ViewModel
+    ├── MainTab/                 # 앱 루트 UITabBarController (실시간 채널 | 스포츠 채널). 탭은 처음 선택될 때 화면을 만든다
+    ├── SportsList/              # 스포츠 채널 목록(축구·농구). 목록은 사이트를 새로 열어 읽고, 볼 수 없는 경기는 흐리게 아래에 둔다. 읽기 쉽도록 접힘(카드)·펼침(목록) 모두 한 줄에 경기 하나씩 보여 준다. Controller / Model / View / ViewModel
     ├── MainSplit/               # 앱 루트 UISplitViewController (펼침: 목록 | 상세, 접힘: 목록 → push). 접힘·펼침 때 재생 화면을 옮긴다. 목록 칼럼 폭은 20%, 최소 280pt(검색 플레이스홀더가 잘리지 않게), 최대 40%
     ├── Empty/                   # 펼친 화면 상세 영역의 "채널을 선택하세요" 화면
     └── CommonViews/             # 재사용 뷰 (ToastView)
@@ -88,9 +91,9 @@ CHANGELOG.md                     # 버전별 변경 내역(새 기능·변경·�
   - `struct Action`(View → ViewModel 입력), `struct State`(ViewModel → View 출력)을 중첩 선언하고 `var action`, `var state`로 보유한다. 사용하지 않는 `Action`은 주석 처리된 채로 두는 기존 방식이 있으나, 새 코드에서는 필요한 것만 선언한다.
   - 구독 해제는 `cancellables: Set<AnyCancellable>`에 `store(in:)`로 한다. 셀은 `prepareForReuse()`에서 초기화한다.
 - **접힘 / 펼침 분기 (iPhone Duo 대응)**: 기기 종류(`userInterfaceIdiom`)로 레이아웃을 고르지 않는다. iPhone Duo는 사용 중에 접고 펴면서 창 크기와 size class가 바뀌고, 펼친 iPhone도 regular 폭이 된다(Apple [Three steps to make your app shine on iPhone Duo](https://developer.apple.com/iphone-duo/prepare/)).
-  - 루트는 모든 기기에서 `MainSplitViewController`다. 기준은 `splitViewController?.isCollapsed`(없으면 접힘으로 본다).
-  - 접힘(한 칸): 목록은 카드형 그리드, 채널 선택 시 목록 네비게이션에 `VideoPlayerViewController`를 `push`한다. 재생 화면은 네비게이션 루트가 아니면 직접 만든 뒤로 버튼을 쓴다.
-  - 펼침(두 칸): 목록은 한 줄 목록형, 채널 선택 시 `NotificationList.showChannelLoad` 알림을 `MainSplitViewController`가 받아 secondary 영역을 교체한다.
+  - 루트는 모든 기기에서 `MainTabBarController`이고, 탭마다 `MainSplitViewController(kind:)`가 하나씩 있다(`.tv` 실시간 채널, `.sports` 스포츠 채널). 목록 칼럼 화면은 `SplitListViewController`(`updateLayoutStyle()`)를 따른다. 기준은 `splitViewController?.isCollapsed`(없으면 접힘으로 본다).
+  - 접힘(한 칸): 목록은 카드형 그리드, 채널 선택 시 목록 네비게이션에 `VideoPlayerViewController`를 `push`한다. 재생 화면은 네비게이션 루트가 아니면 직접 만든 뒤로 버튼을 쓴다. 탭바는 split view 안에서 push하면 `hidesBottomBarWhenPushed`가 먹지 않으므로, 푸시된 재생 화면이 `viewWillAppear`에서 `tabBarController?.setTabBarHidden(true)`로 숨기고 `viewWillDisappear`(뒤로 갈 때만)에서 되돌린다. 펼친 화면의 상세 칼럼에서는 탭바를 둔다.
+  - 펼침(두 칸): 목록은 한 줄 목록형, 채널 선택 시 `NotificationList.showChannelLoad`(스포츠는 `showSportsChannelLoad`) 알림을 해당 탭의 `MainSplitViewController`가 받아 secondary 영역을 교체한다.
   - 접힘·펼침 전환은 `MainSplitViewController`의 `splitViewControllerDidCollapse`/`DidExpand`에서 처리한다. 보던 채널의 재생 화면을 새로 만들어 반대쪽(push ↔ secondary)으로 옮기고, `ChannelListViewController.updateLayoutStyle()`을 부른다. 접힐 때 상세를 목록 위에 자동으로 합치지 않도록 `topColumnForCollapsingToProposedTopColumn`은 `.primary`를 반환한다.
   - 크기에 따른 레이아웃은 시작할 때 한 번이 아니라 `viewDidLayoutSubviews`(또는 `viewWillTransition(to:with:)`)에서 매번 다시 계산한다. 크기는 `view.bounds`, safe area는 `view.safeAreaInsets`나 `safeAreaLayoutGuide`에서 읽고 `UIApplication.shared.safeAreaInsets`나 기기 방향(`UIDevice.current.orientation`, `interfaceOrientation`), 특정 화면 크기 비교를 쓰지 않는다.
   - iOS 27.1 SDK에서는 iPhone Duo의 툴바가 화면 옆에 세로로 붙는다. 세로 스크롤 목록은 좌우 safe area를 섹션 여백에 더한다(`ChannelListViewController`의 `insetForSectionAt`).
@@ -98,6 +101,7 @@ CHANGELOG.md                     # 버전별 변경 내역(새 기능·변경·�
   - 화면을 추가·수정할 때는 일반 iPhone, iPad, iPhone Duo(접힘·펼침, 재생 중 전환) 동작을 모두 확인한다.
 - **화면 간 통지**: `Common/BaseModel/BaseModel.swift`의 `NotificationList` enum에 case와 `name`을 추가해서 사용한다. 문자열 이름을 직접 쓰지 않는다.
 - **API/호스트**: URL은 `Network/BaseHostUrlDefine.swift`의 `BaseUrlPathDefine`에 case를 추가하고 `url`에서 반환한다. 호스트는 `Info.plist`의 `BaseURL`(= xcconfig `BASE_URL`)에서 읽는다. 현재 Moya/Alamofire를 쓰지 않고 `WKWebView`와 `URLSession`을 직접 사용한다.
+- **스포츠 채널 스트림**: 스트림 서버는 `Referer`(iframe 서버 origin)를 확인한다. `VideoPlayerModel.httpHeaders`에 담아 `AVURLAsset`의 `AVURLAssetHTTPHeaderFieldsKey` 옵션(공개 상수가 없어 키 문자열을 직접 쓴다)으로 보낸다. 헤더가 있는 스트림은 Cast 수신기가 헤더를 보낼 수 없어 Cast 버튼과 편성표 버튼을 숨기고 전송하지 않는다. `broad.php`를 여는 웹뷰는 Cloudflare 확인 화면이 지나가야 하므로 `decidePolicyFor navigationResponse`에서 2xx 외 응답을 취소하지 않는다.
 - **웹뷰**: 모바일 User-Agent를 고정해서 쓰고(`customUserAgent`), 쿠키는 `HTTPCookieStorage` → `WKHTTPCookieStore`로 동기화한다. DEVELOP 빌드에서만 `isInspectable = true`를 켠다.
 - **오디오**: 재생 화면에서는 `setAudioSessionActive(true)`로 세션을 켜고 `viewDidDisappear`에서 끈다(전체 화면 모달이 덮은 경우는 제외). `AVAudioSession`의 `setCategory`·`setActive`는 블로킹 호출이므로 메인 스레드에서 부르지 않는다. `setAudioSessionActive`는 `BaseViewController+Extension.swift`의 전용 직렬 큐(`audioSessionQueue`)에서 실행하며, 오디오 세션 작업을 추가할 때도 이 큐를 쓴다. 오류는 `try?`로 버리지 않고 `DLog(level: .error)`로 남긴다. `Info.plist`의 `UIBackgroundModes = audio`, `NSBonjourServices`(`_googlecast._tcp`, `_CC1AD845._googlecast._tcp`)에 의존한다. 두 번째 값은 기본 수신 앱 ID(`kGCKDefaultMediaReceiverApplicationID` = `CC1AD845`)로, 수신 앱 ID를 바꾸면 함께 바꾼다.
 - **Cast**: 미디어 로드는 `remoteMediaClient.loadMedia(with: GCKMediaLoadRequestData)`를 쓴다(`loadMedia(_:)`과 `autoplay` 변형은 비권장·deprecated). `GCKRequestDelegate.request(_:didFailWithError:)`에서 `GCKErrorCode.cancelled`(사용자가 Cast 이용약관 거부 등)는 자동 재시도하지 않는다. `VideoPlayerViewController`는 `GCKSessionManagerListener`로 등록되어(`sessionManager.add(self)`, `deinit`에서 `remove(self)`) 연결이 끝나면(`didStart`) 기기 재생을 멈추고 현재 채널을 바로 전송한다. SDK는 리스너를 약하게 보유하므로 등록한 객체는 반드시 해제 시 제거한다.
@@ -116,7 +120,7 @@ CHANGELOG.md                     # 버전별 변경 내역(새 기능·변경·�
 - Bundle ID(`io.appstudio.LiveTV`), `MARKETING_VERSION`(현재 1.1.0), `CURRENT_PROJECT_VERSION`은 두 xcconfig에 각각 있다. **버전을 올릴 때는 두 파일을 같이 수정한다.** 타깃 빌드 설정(`project.pbxproj`)의 `MARKETING_VERSION`은 `$(inherited)`로 두어 xcconfig 값을 따르게 한다(Xcode General 탭에서 버전을 고치면 타깃 값이 덮어써지므로 xcconfig에서 고친다).
 - 앱 타깃에는 `LM_FORCE_LINK_GENERATION = YES`가 있다. App Intents를 쓰지 않는 앱에서 나는 `Metadata extraction skipped, no AppIntents.framework dependency found` 워닝을 없애려는 설정이다(Swift 패키지 타깃과 같은 방식). App Intents를 도입해도 그대로 둬도 된다.
 - iOS 26 타깃에서 deprecated 워닝이 나지 않도록 `UIScreen.main` 대신 `view.bounds`나 `view.window?.windowScene?.screen`을, `traitCollectionDidChange` 대신 `registerForTraitChanges`를 쓴다.
-- 환경별 값(호스트, Firebase 파일명, 스토어 ID 등)은 xcconfig 키로 추가하고 `Info.plist`에 `$(KEY)`로 노출한 뒤 `Bundle.getInfoPlistValue(forKey:)`로 읽는다. 코드에 하드코딩하지 않는다.
+- 환경별 값(호스트, Firebase 파일명, 스토어 ID 등)은 xcconfig 키로 추가하고 `Info.plist`에 `$(KEY)`로 노출한 뒤 `Bundle.getInfoPlistValue(forKey:)`로 읽는다. 스포츠 채널 호스트(`SPORTS_BASE_URL` → `SportsBaseURL`)는 CommonUtils의 키 목록에 없어 `Bundle.getInfoPlistValue(forKeyString:)`로 읽는다(`BaseHostUrlDefine.sportsHostURL`). 이 함수가 xcconfig 이스케이프의 백슬래시(`\/\/`)를 지우므로 `Bundle.main.infoDictionary`를 직접 읽지 않는다. 코드에 하드코딩하지 않는다.
 - xcconfig의 URL은 `//`가 주석으로 해석되므로 `http:\/\/host` 형태로 이스케이프한다.
 - `GoogleService-Info.plist`, 서명·키 값은 임의로 변경·출력하지 않는다.
 - Crashlytics 수집은 기본 비활성(`setCrashlyticsCollectionEnabled(false)`)이다. 사용자 동의 흐름 없이 활성화하지 않는다.

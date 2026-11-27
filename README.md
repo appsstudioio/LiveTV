@@ -10,6 +10,8 @@
 
 | 기능 | 설명 |
 | --- | --- |
+| 탭바 | 실시간 채널 탭과 스포츠 채널 탭으로 나뉩니다. |
+| 스포츠 채널 | 축구·농구 경기 목록을 종목 선택(상단 분할 버튼)으로 나눠 보여 줍니다. 볼 수 있는 경기는 위에, 방송 전 경기는 흐리게 아래에 둡니다. 목록과 재생 주소는 요청할 때마다 사이트를 새로 열어 읽습니다. |
 | 채널 목록 | 서버의 채널 목록 페이지를 불러와 채널을 보여 줍니다. 당겨서 새로고침을 지원합니다. |
 | 채널 검색 | 상단(iPhone은 하단) 검색창에서 채널명으로 찾습니다. |
 | 실시간 재생 | `AVPlayer`로 재생합니다. 백그라운드 오디오, PiP, AirPlay를 지원합니다. |
@@ -23,6 +25,13 @@
 ```
 채널 목록 HTML(WKWebView) → SwiftSoup 파싱 → 채널 목록
 채널 선택 → 링크의 JavaScript 실행 → 주입 스크립트가 <video> URL 전달 → AVPlayer 재생 / Cast 전송
+```
+
+스포츠 채널은 요청할 때마다 아래 순서로 새로 읽습니다.
+
+```
+broad.php(WKWebView) → iframe 주소 → 경기 목록 HTML(URLSession, Referer) → SwiftSoup 파싱 → 경기 목록
+경기 선택 → 목록 페이지에서 토큰 → 재생 페이지 → webrtc 주소를 HLS(m3u8)로 바꿈 → AVPlayer 재생 (Referer 헤더)
 ```
 
 ## 개발 환경
@@ -59,20 +68,22 @@ xcodebuild -project LiveTV.xcodeproj -scheme LiveTV-Dev \
   -destination 'platform=iOS Simulator,name=iPhone Duo' build
 ```
 
-서버 주소(`BASE_URL`)와 스토어 ID 같은 환경별 값은 `LiveTV/Configurations/xcconfig/`의 xcconfig 파일에 있고, `Info.plist`를 거쳐 코드에서 읽습니다.
+서버 주소(`BASE_URL`, 스포츠 채널은 `SPORTS_BASE_URL`)와 스토어 ID 같은 환경별 값은 `LiveTV/Configurations/xcconfig/`의 xcconfig 파일에 있고, `Info.plist`를 거쳐 코드에서 읽습니다.
 
 ## 프로젝트 구조
 
 ```
 LiveTV/
 ├── AppDelegate.swift          # Firebase, Kingfisher, ProgressHUD, Google Cast 초기화
-├── SceneDelegate.swift        # 루트: MainSplitViewController
+├── SceneDelegate.swift        # 루트: MainTabBarController
 ├── Common/                    # 베이스 클래스, 공통 모델, UIKit 확장, 공통 함수
 ├── Configurations/            # GoogleService-Info.plist, xcconfig
 ├── Network/                   # 호스트·경로 정의
 ├── Resources/                 # 에셋, 색상, 폰트, Info.plist, 런치 화면
 └── Views/
+    ├── MainTab/               # 탭바 (실시간 채널 | 스포츠 채널)
     ├── ChannelList/           # 채널 목록·검색
+    ├── SportsList/            # 스포츠(축구) 채널 목록
     ├── VideoPlayer/           # 영상 재생, Cast, 전체 화면
     ├── MainSplit/             # 목록 | 재생 split view (좁으면 한 칸으로 접힘)
     ├── Empty/                 # "채널을 선택하세요" 화면

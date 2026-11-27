@@ -10,20 +10,48 @@ import SnapKit
 import Then
 import Combine
 
+// 목록 칼럼에 들어가는 화면. 접힘·펼침이 바뀔 때 목록 모양을 다시 맞춘다.
+protocol SplitListViewController: UIViewController {
+    func updateLayoutStyle()
+}
+
+// 탭마다 split view를 하나씩 쓰므로, 어느 탭의 목록과 알림을 다루는지 구분한다.
+enum MainSplitKind {
+    case tv // 실시간 채널
+    case sports // 스포츠 채널
+}
+
 final class MainSplitViewController: UISplitViewController {
 
     private let emptyVC = EmptyViewController()
-    private let channelListVC = ChannelListViewController()
+    private let kind: MainSplitKind
+    private let channelListVC: SplitListViewController
     var cancellables: Set<AnyCancellable> = []
 
-    override init(style: UISplitViewController.Style) {
+    init(kind: MainSplitKind) {
+        self.kind = kind
+        switch kind {
+        case .tv:
+            self.channelListVC = ChannelListViewController()
+        case .sports:
+            self.channelListVC = SportsListViewController()
+        }
         super.init(style: .doubleColumn)
         self.preferredSplitBehavior = .tile // 또는 .tile
     }
 
     required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        self.preferredSplitBehavior = .tile // 또는 .tile
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    // 펼친 화면에서 이 split view가 받을 재생 알림. 다른 탭의 알림에는 반응하지 않는다.
+    private var showChannelNotificationName: NSNotification.Name {
+        switch kind {
+        case .tv:
+            return NotificationList.showChannelLoad.name
+        case .sports:
+            return NotificationList.showSportsChannelLoad.name
+        }
     }
 
     override func loadView() {
@@ -79,7 +107,7 @@ final class MainSplitViewController: UISplitViewController {
     // MARK: - functions
     private func setBinding() {
         NotificationCenter.default
-            .publisher(for: NotificationList.showChannelLoad.name)
+            .publisher(for: showChannelNotificationName)
             .throttle(for: .milliseconds(1000), scheduler: DispatchQueue.main, latest: true)
             .sink { [weak self] notification in
                 guard let self = self else { return }
@@ -200,3 +228,6 @@ extension MainSplitViewController: UISplitViewControllerDelegate {
         }
     }
 }
+
+// MARK: - SplitListViewController
+extension ChannelListViewController: SplitListViewController {}
