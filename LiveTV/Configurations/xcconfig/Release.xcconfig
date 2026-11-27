@@ -17,6 +17,9 @@ PRODUCT_BUNDLE_IDENTIFIER = io.appstudio.LiveTV
 //Base URL
 BASE_URL =  http:\/\/webtv.dothome.co.kr
 
+// 스포츠 채널 Base URL
+SPORTS_BASE_URL = https:\/\/www.hulk24.com
+
 // Firebase config file
 FIREBASE_SERVICE_FILE_NAME = GoogleService-Info
 
