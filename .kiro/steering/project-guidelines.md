@@ -22,6 +22,7 @@
 - 스포츠 채널: 탭바의 두 번째 탭이다. `SPORTS_BASE_URL`의 `broad.php`를 웹뷰로 열어 iframe 주소를 읽고, 그 주소의 경기 목록 HTML(`URLSession`, Referer 필요)을 파싱해 축구(`data-category="1"`)·농구(`"2"`) 경기를 `SportsCategory`로 나눠 보여 준다. 종목은 네비게이션 바 `titleView`의 분할 버튼으로 고르며 서버에 다시 접속하지 않는다. 경기를 선택하면 재생 페이지의 WebRTC 주소를 같은 경로의 HLS(m3u8)로 바꿔 `AVPlayer`로 재생한다. 목록과 재생 주소는 요청할 때마다 `broad.php`부터 새로 읽는다.
 - 언어/프레임워크: Swift 5, UIKit (코드 기반 UI, SnapKit + Then), Combine (MVVM 바인딩).
 - 최소 지원: iOS 26.0 (`IPHONEOS_DEPLOYMENT_TARGET`, 타깃·프로젝트 설정 모두). iPhone·iPad 모두 지원 (`TARGETED_DEVICE_FAMILY = 1,2`). 접는 iPhone인 iPhone Duo도 지원하며, Xcode 27.1(iOS 27.1 SDK)의 iPhone Duo 시뮬레이터로 확인한다. UI는 iOS 26 Liquid Glass 디자인을 따른다(6.4 참고).
+- **배포 성격**: 앱스토어에서 판매·배포할 목적이 아닌 **개인용 앱**이다(작성자 본인이 직접 설치해 사용한다). 기능을 제안하거나 검토할 때 앱스토어 심사 기준을 이유로 제한하거나 우려를 앞세우지 않는다. 개인용을 전제로 가장 단순하고 실용적인 방법을 고른다. 다만 보안(키·계정 노출), 데이터 손실처럼 사용자에게 실제 영향이 있는 위험은 짧게 알린다.
 - 저장소: `appsstudioio/LiveTV` (GitHub). 브랜치는 `main`, `develop`, `feature/*` 형태로 사용해 왔다.
 
 ## 2. 디렉터리 구조
