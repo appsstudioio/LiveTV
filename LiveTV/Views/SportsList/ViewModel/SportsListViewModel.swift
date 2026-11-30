@@ -20,9 +20,6 @@ final class SportsListViewModel: BaseViewModel {
     private(set) var listData: [SportsMatchModel] = []
     private(set) var selectedCategory: SportsCategory = .soccer
     private var allMatches: [SportsMatchModel] = []
-
-    // 웹뷰와 같은 모바일 User-Agent를 쓴다.
-    private let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 }
 
 // MARK: - 목록
@@ -41,22 +38,9 @@ extension SportsListViewModel {
         state.updateUI.send()
     }
 
-    // iframe 주소는 broad.php를 열 때마다 새로 읽어 온 값을 받는다.
-    func fetchList(iframeUrl: String) async throws -> SportsListPage {
-        let html = try await fetchHtml(urlString: iframeUrl, referer: pageReferer)
-        return try parseList(html)
-    }
-
-    func parseList(_ html: String) throws -> SportsListPage {
+    // 웹뷰의 iframe에 그려진 목록 화면(HTML)에서 경기를 읽는다.
+    func parseList(_ html: String) throws -> [SportsMatchModel] {
         let doc: Document = try SwiftSoup.parse(html)
-
-        guard let configText = try doc.select("script#broadcast-config").first()?.data(),
-              let configData = configText.data(using: .utf8),
-              let config = try JSONSerialization.jsonObject(with: configData) as? [String: Any],
-              let viewUrl = config["viewUrl"] as? String,
-              let embedToken = config["embedToken"] as? String else {
-            throw SportsListError.parseFailed
-        }
 
         var onAir: [SportsMatchModel] = []
         var waiting: [SportsMatchModel] = []
@@ -87,75 +71,28 @@ extension SportsListViewModel {
             }
         }
 
+        guard onAir.isEmpty == false || waiting.isEmpty == false else { throw SportsListError.parseFailed }
         // 볼 수 있는 경기를 위에, 방송 전 경기를 아래에 둔다.
-        return SportsListPage(matches: onAir + waiting, viewUrl: viewUrl, embedToken: embedToken)
+        return onAir + waiting
     }
 }
 
 // MARK: - 재생 주소
 extension SportsListViewModel {
 
-    // 채널을 선택할 때마다 목록 페이지에서 토큰을 새로 받고, 재생 페이지에서 스트림 주소를 새로 읽는다.
-    // 페이지는 WebRTC 주소만 쓰지만 같은 경로의 HLS(m3u8)를 AVPlayer로 재생한다.
-    func resolveStream(channel: String, iframeUrl: String) async throws -> (url: String, headers: [String: String]) {
-        let page = try await fetchList(iframeUrl: iframeUrl)
-        let streamReferer = originOf(iframeUrl)
-
-        guard var components = URLComponents(string: page.viewUrl) else { throw SportsListError.invalidUrl }
-        components.queryItems = [
-            URLQueryItem(name: "ch", value: channel),
-            URLQueryItem(name: "mode", value: "single"),
-            URLQueryItem(name: "slot", value: "1"),
-            URLQueryItem(name: "embed_token", value: page.embedToken)
-        ]
-        guard let viewUrl = components.url?.absoluteString else { throw SportsListError.invalidUrl }
-
-        let html = try await fetchHtml(urlString: viewUrl, referer: streamReferer)
-        guard let streamUrl = extractStreamUrl(html) else { throw SportsListError.streamNotFound }
-        return (streamUrl, ["Referer": streamReferer])
-    }
-
-    func extractStreamUrl(_ html: String) -> String? {
-        // 페이지가 HLS 주소를 직접 주면 그대로 쓴다.
-        if let range = html.range(of: "https?://[^\"'\\s\\\\]+\\.m3u8[^\"'\\s\\\\]*", options: .regularExpression) {
-            return String(html[range])
+    // 플레이어 프레임에서 읽은 주소를 HLS(m3u8) 주소로 바꾼다.
+    // 사이트 플레이어는 WebRTC 주소만 쓰지만, 같은 경로의 HLS를 AVPlayer로 재생한다.
+    func extractStreamUrl(_ text: String) -> String? {
+        // 이미 HLS 주소면 그대로 쓴다.
+        if let range = text.range(of: "https?://[^\"'\\s\\\\]+\\.m3u8[^\"'\\s\\\\]*", options: .regularExpression) {
+            return String(text[range])
         }
         // webrtc://호스트/경로?쿼리 → https://호스트/경로.m3u8?쿼리
-        guard let range = html.range(of: "webrtc://[^\"'\\s\\\\]+", options: .regularExpression) else { return nil }
-        let webrtcUrl = String(html[range]).replacingOccurrences(of: "webrtc://", with: "")
+        guard let range = text.range(of: "webrtc://[^\"'\\s\\\\]+", options: .regularExpression) else { return nil }
+        let webrtcUrl = String(text[range]).replacingOccurrences(of: "webrtc://", with: "")
         let parts = webrtcUrl.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
         guard let path = parts.first, path.isEmpty == false else { return nil }
         let query = parts.count > 1 ? "?" + parts[1] : ""
         return "https://" + path + ".m3u8" + query
-    }
-}
-
-// MARK: - 요청
-extension SportsListViewModel {
-
-    // 목록 서버는 사이트(broad.php)가 iframe으로 불러올 때의 Referer만 받는다.
-    private var pageReferer: String {
-        return BaseHostUrlDefine.sportsHostURL + "/"
-    }
-
-    private func originOf(_ urlString: String) -> String {
-        guard let url = URL(string: urlString), let scheme = url.scheme, let host = url.host else { return urlString }
-        return "\(scheme)://\(host)/"
-    }
-
-    private func fetchHtml(urlString: String, referer: String) async throws -> String {
-        guard let url = URL(string: urlString) else { throw SportsListError.invalidUrl }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 10
-        // 주소와 토큰이 매번 바뀌므로 캐시를 쓰지 않는다.
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue(referer, forHTTPHeaderField: "Referer")
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        if let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) == false {
-            throw SportsListError.badResponse(httpResponse.statusCode)
-        }
-        return String(decoding: data, as: UTF8.self)
     }
 }

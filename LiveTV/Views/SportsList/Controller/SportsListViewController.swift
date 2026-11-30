@@ -19,9 +19,13 @@ final class SportsListViewController: BaseViewController {
     // 목록 새로고침이나 채널 선택이 진행 중이면 다른 요청을 받지 않는다.
     private var isLoading = false
 
-    // broad.php를 열어 iframe 주소를 기다리는 동안 쓰는 값
-    private var iframeContinuation: CheckedContinuation<String, Error>?
-    private var iframeTimeoutTask: Task<Void, Never>?
+    // 사이트(broad.php)를 정상으로 열면 iframe 안에 목록이 그려지고, 경기를 누르면 그 안에 플레이어 iframe이 생긴다.
+    // 사이트가 iframe 밖의 직접 접근을 막으므로, 앱은 그려진 화면을 모든 프레임에서 읽는다(SportsWebScript).
+    private let listWaiter = OneShotWaiter<String>() // 목록 화면의 HTML
+    private let streamWaiter = OneShotWaiter<(url: String, frameUrl: String)>() // 플레이어 프레임의 영상 주소
+    private var expectedChannel = ""
+    private var listFrameInfo: WKFrameInfo? // 목록이 그려진 프레임. 채널 버튼을 누를 때 쓴다.
+    private var listLoadedAt = Date.distantPast
 
     // 크기가 바뀌었을 때만 셀 크기를 다시 계산하려고 마지막 폭과 safe area를 기억한다.
     private var lastCollectionViewWidth: CGFloat = 0
@@ -83,6 +87,10 @@ final class SportsListViewController: BaseViewController {
         setContentScrollView(subViews.collectionView, for: .all)
 
         subViews.webView.navigationDelegate = self
+        // 목록 프레임과 플레이어 프레임의 화면을 읽어 앱으로 전달한다.
+        let contentController = subViews.webView.configuration.userContentController
+        contentController.add(self, name: SportsWebScript.handlerName)
+        contentController.addUserScript(WKUserScript(source: SportsWebScript.readFrames, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
 #if DEVELOP
         if #available(iOS 16.4, *) {
             subViews.webView.isInspectable = true
@@ -131,7 +139,7 @@ final class SportsListViewController: BaseViewController {
         ProgressHUD.dismiss()
     }
 
-    // 목록을 가져올 때마다 사이트를 새로 열어 iframe 주소부터 다시 읽는다.
+    // 목록을 가져올 때마다 사이트를 새로 열어 iframe 안에 그려진 목록을 읽는다.
     @objc private func reloadList() {
         Task { [weak self] in
             guard let self = self else { return }
@@ -141,10 +149,10 @@ final class SportsListViewController: BaseViewController {
             }
             defer { self.endLoading() }
             do {
-                let iframeUrl = try await self.loadIframeUrl()
-                let page = try await self.viewModel.fetchList(iframeUrl: iframeUrl)
-                self.viewModel.setListData(page.matches)
-                DLog("[SPORTS.LIST] load-ok total=\(page.matches.count) onAir=\(page.matches.filter { $0.isOnAir }.count)")
+                let html = try await self.openSportsPage()
+                let matches = try self.viewModel.parseList(html)
+                self.viewModel.setListData(matches)
+                DLog("[SPORTS.LIST] load-ok total=\(matches.count) onAir=\(matches.filter { $0.isOnAir }.count)")
             } catch {
                 DLog("[SPORTS.LIST] load-failed error=\(error.localizedDescription)", level: .error)
                 ToastView.show(.error, message: error.localizedDescription)
@@ -152,7 +160,7 @@ final class SportsListViewController: BaseViewController {
         }
     }
 
-    // 채널을 선택할 때마다 사이트를 새로 열어 재생 목록(m3u8) 주소를 다시 읽는다.
+    // 채널을 선택할 때마다 사이트 화면에서 그 채널을 눌러, 새로 만들어진 플레이어 프레임의 영상 주소를 읽는다.
     private func playMatch(_ match: SportsMatchModel) {
         guard let channel = match.channel else { return }
         Task { [weak self] in
@@ -160,10 +168,13 @@ final class SportsListViewController: BaseViewController {
             guard self.beginLoading() else { return }
             defer { self.endLoading() }
             do {
-                let iframeUrl = try await self.loadIframeUrl()
-                let stream = try await self.viewModel.resolveStream(channel: channel, iframeUrl: iframeUrl)
-                DLog("[SPORTS.PLAY] resolved channel=\(channel) url=\(LogMask.url(stream.url)) referer=\(stream.headers["Referer"] ?? "")")
-                let videoData = VideoPlayerModel(videoUrl: stream.url, titleName: match.title, httpHeaders: stream.headers)
+                try await self.ensureListFrame()
+                let stream = try await self.requestStream(channel: channel)
+                guard let hlsUrl = self.viewModel.extractStreamUrl(stream.url) else { throw SportsListError.streamNotFound }
+                // 영상 서버는 플레이어 프레임이 속한 사이트의 Referer만 받는다.
+                let referer = LogMask.origin(stream.frameUrl) + "/"
+                DLog("[SPORTS.PLAY] resolved channel=\(channel) url=\(LogMask.url(hlsUrl)) referer=\(referer)")
+                let videoData = VideoPlayerModel(videoUrl: hlsUrl, titleName: match.title, httpHeaders: ["Referer": referer])
                 self.showVideoPlayer(videoData)
             } catch {
                 DLog("[SPORTS.PLAY] resolve-failed channel=\(channel) error=\(error.localizedDescription)", level: .error)
@@ -200,38 +211,53 @@ extension SportsListViewController {
         subViews.collectionView.reloadData()
     }
 
-    // broad.php를 웹뷰로 열고, 안에 있는 iframe(#broadcastFrame)의 주소를 읽어 온다.
-    // 사이트가 Cloudflare 확인 화면을 먼저 보여 줄 수 있어, iframe이 보일 때까지 로드가 끝날 때마다 다시 확인한다.
-    private func loadIframeUrl() async throws -> String {
+    // 사이트를 새로 열고 iframe 안에 목록이 그려질 때까지 기다린다. 목록 화면의 HTML을 돌려준다.
+    // 사이트가 Cloudflare 확인 화면을 먼저 보여 줄 수 있어, 목록이 나타날 때까지 기다린다.
+    private func openSportsPage() async throws -> String {
         // 호스트가 비어 있으면 "/broad.php"처럼 스킴 없는 주소가 되어 웹뷰가 "URL을 표시할 수 없음"으로 실패한다.
         let sportsUrl = BaseUrlPathDefine.sportsList.url
         DLog("[SPORTS.LIST] open-page url=\(sportsUrl)")
         guard BaseHostUrlDefine.sportsHostURL.hasPrefix("http") else { throw SportsListError.invalidHost }
         guard let url = URL(string: sportsUrl) else { throw SportsListError.invalidUrl }
-        // 이전 대기가 남아 있으면 먼저 끝낸다.
-        finishIframeLoad(.failure(CancellationError()))
 
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
         request.cachePolicy = .reloadIgnoringLocalCacheData
-
-        return try await withCheckedThrowingContinuation { continuation in
-            iframeContinuation = continuation
-            iframeTimeoutTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(25))
-                guard Task.isCancelled == false else { return }
-                self?.finishIframeLoad(.failure(SportsListError.timeout))
-            }
+        listFrameInfo = nil
+        return try await listWaiter.wait(seconds: 30) {
             subViews.webView.load(request)
         }
     }
 
-    private func finishIframeLoad(_ result: Result<String, Error>) {
-        iframeTimeoutTask?.cancel()
-        iframeTimeoutTask = nil
-        guard let continuation = iframeContinuation else { return }
-        iframeContinuation = nil
-        continuation.resume(with: result)
+    // 최근에 연 목록 프레임이 있으면 그대로 쓰고, 없으면 사이트를 다시 연다.
+    private func ensureListFrame() async throws {
+        if listFrameInfo != nil, Date().timeIntervalSince(listLoadedAt) < 300 { return }
+        _ = try await openSportsPage()
+    }
+
+    // 목록 프레임에서 채널 버튼을 눌러, 사이트가 만든 플레이어 프레임의 영상 주소를 받는다.
+    private func requestStream(channel: String) async throws -> (url: String, frameUrl: String) {
+        // 스크립트에 넘기는 값이므로 live + 숫자만 허용한다.
+        guard channel.range(of: "^live\\d{1,6}$", options: .regularExpression) != nil,
+              let frame = listFrameInfo else { throw SportsListError.streamNotFound }
+        expectedChannel = channel
+        return try await streamWaiter.wait(seconds: 20) {
+            subViews.webView.callAsyncJavaScript(SportsWebScript.clickChannel, arguments: ["channel": channel], in: frame, in: .page) { [weak self] result in
+                switch result {
+                case .success(let value):
+                    DLog("[SPORTS.PLAY] click channel=\(channel) result=\(String(describing: value))")
+                    if (value as? String) == "no-button" {
+                        // 목록이 바뀌어 버튼이 없다. 다음에는 사이트를 다시 열게 한다.
+                        self?.listFrameInfo = nil
+                        self?.streamWaiter.finish(.failure(SportsListError.streamNotFound))
+                    }
+                case .failure(let error):
+                    DLog("[SPORTS.PLAY] click-failed channel=\(channel) error=\(error.localizedDescription)", level: .error)
+                    self?.listFrameInfo = nil
+                    self?.streamWaiter.finish(.failure(SportsListError.streamNotFound))
+                }
+            }
+        }
     }
 }
 
@@ -301,20 +327,38 @@ extension SportsListViewController: UICollectionViewDelegateFlowLayout {
     }
 }
 
+// MARK: - WKScriptMessageHandler
+extension SportsListViewController: WKScriptMessageHandler {
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == SportsWebScript.handlerName,
+              let body = message.body as? [String: Any],
+              let kind = body["kind"] as? String else { return }
+        let frameUrl = body["frame"] as? String ?? ""
+        switch kind {
+        case "list":
+            guard let html = body["html"] as? String else { return }
+            listFrameInfo = message.frameInfo
+            listLoadedAt = Date()
+            DLog("[SPORTS.LIST] frame-list htmlBytes=\(html.utf8.count) frame=\(LogMask.origin(frameUrl))")
+            listWaiter.finish(.success(html))
+        case "stream":
+            guard let url = body["url"] as? String else { return }
+            DLog("[SPORTS.PLAY] frame-stream url=\(LogMask.url(url)) frame=\(LogMask.origin(frameUrl))")
+            // 방금 누른 채널의 주소만 받는다. 이전 채널의 프레임이 늦게 보낸 주소는 무시한다.
+            guard expectedChannel.isEmpty == false, url.contains("/\(expectedChannel)") else { return }
+            streamWaiter.finish(.success((url, frameUrl)))
+        default:
+            break
+        }
+    }
+}
+
 // MARK: - WKNavigationDelegate
 extension SportsListViewController: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard iframeContinuation != nil else { return }
-        webView.evaluateJavaScript("(document.getElementById('broadcastFrame') || {}).src || ''") { [weak self] result, _ in
-            // iframe이 없으면 확인 화면일 수 있으므로 다음 로드가 끝날 때까지 기다린다.
-            guard let iframeUrl = result as? String, iframeUrl.isEmpty == false else {
-                DLog("[SPORTS.LIST] iframe-wait title=\(webView.title ?? "")")
-                return
-            }
-            DLog("[SPORTS.LIST] iframe-found url=\(LogMask.url(iframeUrl))")
-            self?.finishIframeLoad(.success(iframeUrl))
-        }
+        DLog("[SPORTS.LIST] nav-finish url=\(LogMask.url(webView.url?.absoluteString ?? ""))")
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -329,6 +373,37 @@ extension SportsListViewController: WKNavigationDelegate {
         DLog("[SPORTS.LIST] nav-error code=\((error as NSError).code) desc=\(error.localizedDescription)", level: .error)
         // 확인 화면이 넘어가면서 이전 요청이 취소된 경우는 실패가 아니다.
         guard (error as NSError).code != NSURLErrorCancelled else { return }
-        finishIframeLoad(.failure(error))
+        listWaiter.finish(.failure(error))
+    }
+}
+
+// MARK: - OneShotWaiter
+// 값이 올 때까지 한 번만 기다리는 도우미. 시간이 지나면 timeout 오류로 끝낸다.
+@MainActor
+private final class OneShotWaiter<Value> {
+
+    private var continuation: CheckedContinuation<Value, Error>?
+    private var timeoutTask: Task<Void, Never>?
+
+    func wait(seconds: Double, start: () -> Void) async throws -> Value {
+        // 이전 대기가 남아 있으면 먼저 끝낸다.
+        finish(.failure(CancellationError()))
+        return try await withCheckedThrowingContinuation { continuation in
+            self.continuation = continuation
+            timeoutTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                guard Task.isCancelled == false else { return }
+                self?.finish(.failure(SportsListError.timeout))
+            }
+            start()
+        }
+    }
+
+    func finish(_ result: Result<Value, Error>) {
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        guard let continuation = continuation else { return }
+        self.continuation = nil
+        continuation.resume(with: result)
     }
 }

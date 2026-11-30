@@ -31,8 +31,8 @@
 스포츠 채널은 요청할 때마다 아래 순서로 새로 읽습니다.
 
 ```
-broad.php(WKWebView) → iframe 주소 → 경기 목록 HTML(URLSession, Referer) → SwiftSoup 파싱 → 경기 목록
-경기 선택 → 목록 페이지에서 토큰 → 재생 페이지 → webrtc 주소를 HLS(m3u8)로 바꿈 → AVPlayer 재생 (Referer 헤더)
+broad.php(WKWebView) → iframe 안에 그려진 목록(스크립트로 읽기) → SwiftSoup 파싱 → 경기 목록
+경기 선택 → 사이트 화면에서 채널 버튼 누르기 → 플레이어 프레임의 webrtc 주소 → HLS(m3u8)로 바꿈 → AVPlayer 재생 (Referer 헤더)
 ```
 
 ## 개발 환경
