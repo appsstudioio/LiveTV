@@ -84,16 +84,17 @@ final class SportsListView: UIView {
             $0.edges.equalToSuperview()
         }
 
-        // 종목 줄은 스크롤하지 않는 콘텐츠이므로 상단을 safe area(네비게이션 바 아래)에 맞춘다.
+        // 종목 줄의 배경은 화면 맨 위(네비게이션 바 뒤)까지 채운다. 목록이 이 줄 아래에서 시작하므로,
+        // 비워 두면 화면 뒤에 깔린 웹뷰의 흰 페이지가 투명한 네비게이션 바 뒤로 비쳐서 제목이 보이지 않는다.
+        // 칩은 스크롤하지 않는 콘텐츠이므로 safe area(네비게이션 바 아래)에 맞춘다.
         categoryBarView.snp.makeConstraints {
-            $0.top.equalTo(safeAreaLayoutGuide)
-            $0.leading.trailing.equalToSuperview()
-            $0.height.equalTo(52)
+            $0.top.leading.trailing.equalToSuperview()
+            $0.bottom.equalTo(categoryStackView).offset(8)
         }
 
         categoryStackView.snp.makeConstraints {
-            $0.leading.trailing.equalTo(categoryBarView.safeAreaLayoutGuide).inset(16)
-            $0.centerY.equalToSuperview()
+            $0.top.equalTo(safeAreaLayoutGuide).offset(8)
+            $0.leading.trailing.equalTo(safeAreaLayoutGuide).inset(16)
             $0.height.equalTo(36)
         }
 
