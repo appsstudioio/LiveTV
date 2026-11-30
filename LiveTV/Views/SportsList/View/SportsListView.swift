@@ -9,6 +9,7 @@ import UIKit
 @preconcurrency import WebKit
 import SnapKit
 import Then
+import Combine
 
 final class SportsListView: UIView {
 
@@ -28,10 +29,21 @@ final class SportsListView: UIView {
         $0.alwaysBounceVertical = true
     }
 
-    // 종목 선택. 네비게이션 바의 titleView로 쓴다.
-    let categoryControl = UISegmentedControl(items: SportsCategory.allCases.map { $0.title }).then {
-        $0.selectedSegmentIndex = 0
+    // 종목 선택 줄: 네비게이션 바 아래에 고정되고, 종목마다 아이콘과 이름이 있는 칩을 둔다.
+    let categoryBarView = UIView().then {
+        $0.backgroundColor = UIColor.named(.backgroundColor)
     }
+
+    private let categoryStackView = UIStackView().then {
+        $0.axis = .horizontal
+        $0.spacing = 8
+        $0.distribution = .fillEqually
+    }
+
+    private var categoryButtons: [SportsCategory: UIButton] = [:]
+
+    // 선택한 종목을 알린다.
+    let categorySelected = PassthroughSubject<SportsCategory, Never>()
 
     let emptyLabel = UILabel().then {
         $0.attributedText = "표시할 경기가 없습니다.".toAttributed(fontType: .sb15px, color: .named(.contentTertiary), alignment: .center)
@@ -63,23 +75,47 @@ final class SportsListView: UIView {
         // 커스텀 User-Agent 설정 (모바일 에이전트로 고정)
         webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
-        [webView, collectionView, emptyLabel].forEach {
+        [webView, collectionView, categoryBarView, emptyLabel].forEach {
             addSubview($0)
         }
+        categoryBarView.addSubview(categoryStackView)
 
         webView.snp.makeConstraints {
             $0.edges.equalToSuperview()
         }
 
-        // 목록은 Liquid Glass 바 아래까지 스크롤되도록 상단을 뷰 끝에 맞춘다.
+        // 종목 줄은 스크롤하지 않는 콘텐츠이므로 상단을 safe area(네비게이션 바 아래)에 맞춘다.
+        categoryBarView.snp.makeConstraints {
+            $0.top.equalTo(safeAreaLayoutGuide)
+            $0.leading.trailing.equalToSuperview()
+            $0.height.equalTo(52)
+        }
+
+        categoryStackView.snp.makeConstraints {
+            $0.leading.trailing.equalTo(categoryBarView.safeAreaLayoutGuide).inset(16)
+            $0.centerY.equalToSuperview()
+            $0.height.equalTo(36)
+        }
+
         collectionView.snp.makeConstraints {
-            $0.edges.equalToSuperview()
+            $0.top.equalTo(categoryBarView.snp.bottom)
+            $0.leading.trailing.bottom.equalToSuperview()
         }
 
         emptyLabel.snp.makeConstraints {
-            $0.center.equalToSuperview()
+            $0.center.equalTo(collectionView)
             $0.leading.trailing.equalToSuperview().inset(16)
         }
+
+        SportsCategory.allCases.forEach { category in
+            let button = UIButton(configuration: .adaptiveGlass())
+            button.addAction(UIAction { [weak self] _ in
+                self?.categorySelected.send(category)
+            }, for: .touchUpInside)
+            categoryButtons[category] = button
+            categoryStackView.addArrangedSubview(button)
+        }
+        updateSelectedCategory(.soccer)
 
         collectionView.refreshControl = refreshControl
         collectionView.collectionViewLayout = makeCollectionViewLayout(isCardStyle: isCardStyle)
@@ -104,6 +140,26 @@ final class SportsListView: UIView {
 
 // MARK: - extensions
 extension SportsListView {
+
+    // 선택한 종목은 강조된 유리 버튼으로, 나머지는 기본 유리 버튼으로 보여 준다.
+    func updateSelectedCategory(_ selected: SportsCategory) {
+        categoryButtons.forEach { category, button in
+            var config = UIButton.Configuration.adaptiveGlass(isProminent: category == selected)
+            config.title = category.title
+            config.image = UIImage(systemName: category.symbolName)
+            config.imagePadding = 6
+            config.cornerStyle = .capsule
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+                var attributes = attributes
+                attributes.font = ComponentFont.sb14px.font
+                return attributes
+            }
+            button.configuration = config
+            button.isSelected = (category == selected)
+            button.accessibilityLabel = category.title
+        }
+    }
+
     func updateLayout(isCardStyle: Bool) {
         guard self.isCardStyle != isCardStyle else { return }
         self.isCardStyle = isCardStyle

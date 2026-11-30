@@ -20,6 +20,16 @@ enum SportsCategory: String, CaseIterable {
             return "농구"
         }
     }
+
+    // 종목을 한눈에 알아보도록 칩과 경기 줄에 함께 쓰는 SF Symbol
+    var symbolName: String {
+        switch self {
+        case .soccer:
+            return "soccerball"
+        case .basketball:
+            return "basketball"
+        }
+    }
 }
 
 // 스포츠 채널 목록의 경기 한 줄

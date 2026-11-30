@@ -66,6 +66,10 @@ final class SportsListViewController: BaseViewController {
             self.subViews.emptyLabel.isHidden = (self.viewModel.listData.isEmpty == false)
             self.subViews.collectionView.reloadData()
         }.store(in: &cancellables)
+
+        subViews.categorySelected.sink { [weak self] category in
+            self?.changeCategory(category)
+        }.store(in: &cancellables)
     }
 
     private func setupUI() {
@@ -73,7 +77,6 @@ final class SportsListViewController: BaseViewController {
         view.addSubview(subViews)
         hideNavigationLeftButton(hidden: true)
         setNavigationBarTitle("스포츠 채널")
-        navigationItem.titleView = subViews.categoryControl
 
         makeSubViewsConstraints(isCardStyle: subViews.isCardStyle)
         // 화면 뒤의 웹뷰도 스크롤 뷰를 가지므로, 바의 스크롤 엣지 효과가 따라갈 스크롤 뷰를 지정한다.
@@ -81,13 +84,14 @@ final class SportsListViewController: BaseViewController {
 
         subViews.webView.navigationDelegate = self
 #if DEVELOP
-        subViews.webView.isInspectable = true
+        if #available(iOS 16.4, *) {
+            subViews.webView.isInspectable = true
+        }
 #endif
         subViews.collectionView.delegate = self
         subViews.collectionView.dataSource = self
 
         subViews.refreshControl.addTarget(self, action: #selector(reloadList), for: UIControl.Event.valueChanged)
-        subViews.categoryControl.addTarget(self, action: #selector(changeCategory), for: .valueChanged)
     }
 
     private func makeSubViewsConstraints(isCardStyle: Bool) {
@@ -103,10 +107,9 @@ final class SportsListViewController: BaseViewController {
     }
 
     // 종목을 바꾸면 목록을 처음부터 보여 준다. 서버에는 다시 접속하지 않는다.
-    @objc private func changeCategory() {
-        let index = subViews.categoryControl.selectedSegmentIndex
-        guard SportsCategory.allCases.indices.contains(index) else { return }
-        viewModel.changeCategory(SportsCategory.allCases[index])
+    private func changeCategory(_ category: SportsCategory) {
+        viewModel.changeCategory(category)
+        subViews.updateSelectedCategory(category)
         let topOffset = CGPoint(x: 0, y: -subViews.collectionView.adjustedContentInset.top)
         subViews.collectionView.setContentOffset(topOffset, animated: false)
     }
@@ -141,8 +144,9 @@ final class SportsListViewController: BaseViewController {
                 let iframeUrl = try await self.loadIframeUrl()
                 let page = try await self.viewModel.fetchList(iframeUrl: iframeUrl)
                 self.viewModel.setListData(page.matches)
+                DLog("[SPORTS.LIST] load-ok total=\(page.matches.count) onAir=\(page.matches.filter { $0.isOnAir }.count)")
             } catch {
-                DLog("스포츠 목록 오류 :: \(error.localizedDescription)", level: .error)
+                DLog("[SPORTS.LIST] load-failed error=\(error.localizedDescription)", level: .error)
                 ToastView.show(.error, message: error.localizedDescription)
             }
         }
@@ -158,10 +162,11 @@ final class SportsListViewController: BaseViewController {
             do {
                 let iframeUrl = try await self.loadIframeUrl()
                 let stream = try await self.viewModel.resolveStream(channel: channel, iframeUrl: iframeUrl)
+                DLog("[SPORTS.PLAY] resolved channel=\(channel) url=\(LogMask.url(stream.url)) referer=\(stream.headers["Referer"] ?? "")")
                 let videoData = VideoPlayerModel(videoUrl: stream.url, titleName: match.title, httpHeaders: stream.headers)
                 self.showVideoPlayer(videoData)
             } catch {
-                DLog("스포츠 재생 주소 오류 :: \(error.localizedDescription)", level: .error)
+                DLog("[SPORTS.PLAY] resolve-failed channel=\(channel) error=\(error.localizedDescription)", level: .error)
                 ToastView.show(.error, message: error.localizedDescription)
             }
         }
@@ -200,7 +205,7 @@ extension SportsListViewController {
     private func loadIframeUrl() async throws -> String {
         // 호스트가 비어 있으면 "/broad.php"처럼 스킴 없는 주소가 되어 웹뷰가 "URL을 표시할 수 없음"으로 실패한다.
         let sportsUrl = BaseUrlPathDefine.sportsList.url
-        DLog("스포츠 채널 주소 :: \(sportsUrl)")
+        DLog("[SPORTS.LIST] open-page url=\(sportsUrl)")
         guard BaseHostUrlDefine.sportsHostURL.hasPrefix("http") else { throw SportsListError.invalidHost }
         guard let url = URL(string: sportsUrl) else { throw SportsListError.invalidUrl }
         // 이전 대기가 남아 있으면 먼저 끝낸다.
@@ -303,7 +308,11 @@ extension SportsListViewController: WKNavigationDelegate {
         guard iframeContinuation != nil else { return }
         webView.evaluateJavaScript("(document.getElementById('broadcastFrame') || {}).src || ''") { [weak self] result, _ in
             // iframe이 없으면 확인 화면일 수 있으므로 다음 로드가 끝날 때까지 기다린다.
-            guard let iframeUrl = result as? String, iframeUrl.isEmpty == false else { return }
+            guard let iframeUrl = result as? String, iframeUrl.isEmpty == false else {
+                DLog("[SPORTS.LIST] iframe-wait title=\(webView.title ?? "")")
+                return
+            }
+            DLog("[SPORTS.LIST] iframe-found url=\(LogMask.url(iframeUrl))")
             self?.finishIframeLoad(.success(iframeUrl))
         }
     }
@@ -317,7 +326,7 @@ extension SportsListViewController: WKNavigationDelegate {
     }
 
     private func handleNavigationError(_ error: Error) {
-        DLog("#### \(#function) :: \(error.localizedDescription)", level: .error)
+        DLog("[SPORTS.LIST] nav-error code=\((error as NSError).code) desc=\(error.localizedDescription)", level: .error)
         // 확인 화면이 넘어가면서 이전 요청이 취소된 경우는 실패가 아니다.
         guard (error as NSError).code != NSURLErrorCancelled else { return }
         finishIframeLoad(.failure(error))

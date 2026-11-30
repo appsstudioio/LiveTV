@@ -15,7 +15,12 @@ final class SportsListCell: UICollectionViewCell {
         $0.backgroundColor = UIColor.named(.backgroundBoxColor)
     }
 
-    // 리그와 시작 시간
+    // 종목 아이콘 (축구, 농구)
+    let categoryIconView = UIImageView().then {
+        $0.contentMode = .scaleAspectFit
+    }
+
+    // 종목, 리그, 시작 시간
     let infoLabel = UILabel().then {
         $0.numberOfLines = 1
     }
@@ -55,7 +60,7 @@ final class SportsListCell: UICollectionViewCell {
             $0.edges.equalToSuperview()
         }
 
-        [infoLabel, statusLabel, titleLabel, bottomLineView].forEach {
+        [categoryIconView, infoLabel, statusLabel, titleLabel, bottomLineView].forEach {
             contentBoxView.addSubview($0)
         }
 
@@ -67,9 +72,15 @@ final class SportsListCell: UICollectionViewCell {
             $0.trailing.equalToSuperview().inset(12)
         }
 
+        categoryIconView.snp.makeConstraints {
+            $0.leading.equalToSuperview().inset(12)
+            $0.centerY.equalTo(infoLabel)
+            $0.width.height.equalTo(16)
+        }
+
         infoLabel.snp.makeConstraints {
             $0.top.equalToSuperview().inset(10)
-            $0.leading.equalToSuperview().inset(12)
+            $0.leading.equalTo(categoryIconView.snp.trailing).offset(6)
             $0.trailing.lessThanOrEqualTo(statusLabel.snp.leading).offset(-8)
         }
 
@@ -111,8 +122,11 @@ extension SportsListCell {
         }
         bottomLineView.isHidden = isCardStyle
 
-        let info = [match.league, match.time].filter { $0.isEmpty == false }.joined(separator: " · ")
-        infoLabel.attributedText = info.toAttributed(fontType: .r12px, color: .named(.contentTertiary))
+        // 어떤 종목인지 바로 알 수 있도록 종목 아이콘과 이름을 앞에 둔다.
+        categoryIconView.image = UIImage(systemName: match.category.symbolName)
+        categoryIconView.tintColor = .named(.contentSecondary)
+        let info = [match.category.title, match.league, match.time].filter { $0.isEmpty == false }.joined(separator: " · ")
+        infoLabel.attributedText = info.toAttributed(fontType: .sb12px, color: .named(.contentSecondary))
 
         if match.isOnAir {
             // 볼 수 있는 경기: 또렷하게 보이고 LIVE 표시를 붙인다.
