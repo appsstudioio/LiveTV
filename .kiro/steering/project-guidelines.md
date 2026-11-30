@@ -19,9 +19,11 @@
 
 - 앱 이름: LiveTV (스토어 표시명 "실시간방송"). 한국 TV·라디오 채널 목록을 보여 주고 선택한 채널의 영상 스트림을 재생하는 iOS/iPadOS 앱이다.
 - 동작 방식: 서버(`BASE_URL`)의 `index.php`(TV 목록) HTML을 `WKWebView`로 로드하고, `SwiftSoup`으로 파싱해 채널 목록(`ChannelListModel`)을 만든다. 채널을 선택하면 해당 링크의 JavaScript를 웹뷰에서 실행하고, 주입한 스크립트(`metaRefreshHandler`)가 `<video>`의 URL을 전달하면 `AVPlayer`로 재생한다. Google Cast로 전송할 수도 있다.
-- 스포츠 채널: 탭바의 두 번째 탭이다. `SPORTS_BASE_URL`의 `broad.php`를 웹뷰로 열어 iframe 주소를 읽고, 그 주소의 경기 목록 HTML(`URLSession`, Referer 필요)을 파싱해 축구(`data-category="1"`)·농구(`"2"`) 경기를 `SportsCategory`로 나눠 보여 준다. 종목은 네비게이션 바 `titleView`의 분할 버튼으로 고르며 서버에 다시 접속하지 않는다. 경기를 선택하면 재생 페이지의 WebRTC 주소를 같은 경로의 HLS(m3u8)로 바꿔 `AVPlayer`로 재생한다. 목록과 재생 주소는 요청할 때마다 `broad.php`부터 새로 읽는다.
+- 스포츠 채널: 탭바의 두 번째 탭이다. `SPORTS_BASE_URL`의 `broad.php`를 웹뷰로 열어 iframe 주소를 읽고, 그 주소의 경기 목록 HTML(`URLSession`, Referer 필요)을 파싱해 축구(`data-category="1"`)·농구(`"2"`) 경기를 `SportsCategory`로 나눠 보여 준다. 종목은 네비게이션 바 아래 고정된 종목 칩(아이콘 + 이름)으로 고르며 서버에 다시 접속하지 않고, 경기 줄에도 종목 아이콘과 이름을 보여 준다. 경기를 선택하면 재생 페이지의 WebRTC 주소를 같은 경로의 HLS(m3u8)로 바꿔 `AVPlayer`로 재생한다. 목록과 재생 주소는 요청할 때마다 `broad.php`부터 새로 읽는다.
+- VOD 채널: 탭바의 세 번째 탭이다. 상단 주소창과 `WKWebView`로 VOD 사이트를 열고, 사이트의 웹 플레이어를 그대로 쓴다. 저장하는 값은 URL 하나뿐이다(기본 `VOD_BASE_URL` = `https://tvwiki67.net/popular`, 홈 경로를 따로 저장하지 않는다). 설정 탭에서 바꿀 수 있다(`UserDefaults`). 개발용 빌드(`DEVELOP`)에는 모든 프레임에서 영상 주소(m3u8 등)를 감지해 앱으로 전달하는 스크립트가 들어 있고(네이티브 재생·Cast 가능 여부를 확인하는 용도), 사이트가 개발자 도구를 감지해 탭을 닫으므로 웹 인스펙터 대신 이 스크립트와 `[VOD.` 로그로 확인한다.
+- 설정: 탭바의 네 번째 탭이다. 앱 설정(현재 VOD URL)을 한 화면에서 바꾼다.
 - 언어/프레임워크: Swift 5, UIKit (코드 기반 UI, SnapKit + Then), Combine (MVVM 바인딩).
-- 최소 지원: iOS 26.0 (`IPHONEOS_DEPLOYMENT_TARGET`, 타깃·프로젝트 설정 모두). iPhone·iPad 모두 지원 (`TARGETED_DEVICE_FAMILY = 1,2`). 접는 iPhone인 iPhone Duo도 지원하며, Xcode 27.1(iOS 27.1 SDK)의 iPhone Duo 시뮬레이터로 확인한다. UI는 iOS 26 Liquid Glass 디자인을 따른다(6.4 참고).
+- 최소 지원: iOS 16.0 (`IPHONEOS_DEPLOYMENT_TARGET`, 타깃·프로젝트 설정 모두). iPhone·iPad 모두 지원 (`TARGETED_DEVICE_FAMILY = 1,2`). 접는 iPhone인 iPhone Duo(iOS 27 기기)도 지원하며, Xcode 27.1(iOS 27.1 SDK)의 iPhone Duo 시뮬레이터로 확인한다. UI는 iOS 26 이상에서 Liquid Glass 디자인을 따르고, 그 아래 버전은 같은 구성에 시스템 기본 모양(블러·기본 버튼)으로 보인다(6.4.1 참고).
 - **배포 성격**: 앱스토어에서 판매·배포할 목적이 아닌 **개인용 앱**이다(작성자 본인이 직접 설치해 사용한다). 기능을 제안하거나 검토할 때 앱스토어 심사 기준을 이유로 제한하거나 우려를 앞세우지 않는다. 개인용을 전제로 가장 단순하고 실용적인 방법을 고른다. 다만 보안(키·계정 노출), 데이터 손실처럼 사용자에게 실제 영향이 있는 위험은 짧게 알린다.
 - 저장소: `appsstudioio/LiveTV` (GitHub). 브랜치는 `main`, `develop`, `feature/*` 형태로 사용해 왔다.
 
@@ -38,7 +40,7 @@ LiveTV/
 │   ├── BaseModel/               # BaseModel.swift (공통 응답 모델, NotificationList)
 │   ├── BaseViewModel/           # BaseViewModel, BaseWebViewModel
 │   ├── Extensions/              # UIKit 확장 (UIViewController, UIImageView, UINavigationBar 등)
-│   └── Functions/               # CommonFunctions.swift (DLog, 모듈 @_exported import, SDK 설정)
+│   └── Functions/               # CommonFunctions.swift (DLog, 모듈 @_exported import, SDK 설정), LogMask.swift (로그·화면에 주소를 보일 때 쿼리 값 가리기), VodSettings.swift (VOD URL 저장), CastRelayServer.swift (헤더가 필요한 스트림을 Cast로 보내는 폰 안의 중계 서버)
 ├── Configurations/
 │   ├── GoogleService-Info.plist
 │   └── xcconfig/                # Develop.xcconfig(Debug), Release.xcconfig(Release)
@@ -52,7 +54,9 @@ LiveTV/
 └── Views/
     ├── ChannelList/             # 채널 목록. 검색은 Controller의 navigationItem.searchController. Controller / Model / View / ViewModel
     ├── VideoPlayer/             # 영상 재생(AVPlayer, Cast). Controller / Model / ViewModel
-    ├── MainTab/                 # 앱 루트 UITabBarController (실시간 채널 | 스포츠 채널). 탭은 처음 선택될 때 화면을 만든다
+    ├── MainTab/                 # 앱 루트 UITabBarController (실시간 채널 | 스포츠 채널 | VOD 채널 | 설정). 탭은 처음 선택될 때 화면을 만든다
+    ├── Settings/                # 설정 탭. 앱 설정(VOD URL) 목록 화면. Controller / Model / View / ViewModel
+    ├── VodWeb/                  # VOD 채널(탭 3). 주소창 + 웹뷰. VOD URL은 설정 탭에서 바꾼다. 영상 주소 감지 스크립트는 DEVELOP 빌드 전용. Controller / Model / View / ViewModel
     ├── SportsList/              # 스포츠 채널 목록(축구·농구). 목록은 사이트를 새로 열어 읽고, 볼 수 없는 경기는 흐리게 아래에 둔다. 읽기 쉽도록 접힘(카드)·펼침(목록) 모두 한 줄에 경기 하나씩 보여 준다. Controller / Model / View / ViewModel
     ├── MainSplit/               # 앱 루트 UISplitViewController (펼침: 목록 | 상세, 접힘: 목록 → push). 접힘·펼침 때 재생 화면을 옮긴다. 목록 칼럼 폭은 20%, 최소 280pt(검색 플레이스홀더가 잘리지 않게), 최대 40%
     ├── Empty/                   # 펼친 화면 상세 영역의 "채널을 선택하세요" 화면
@@ -102,9 +106,12 @@ CHANGELOG.md                     # 버전별 변경 내역(새 기능·변경·�
   - 화면을 추가·수정할 때는 일반 iPhone, iPad, iPhone Duo(접힘·펼침, 재생 중 전환) 동작을 모두 확인한다.
 - **화면 간 통지**: `Common/BaseModel/BaseModel.swift`의 `NotificationList` enum에 case와 `name`을 추가해서 사용한다. 문자열 이름을 직접 쓰지 않는다.
 - **API/호스트**: URL은 `Network/BaseHostUrlDefine.swift`의 `BaseUrlPathDefine`에 case를 추가하고 `url`에서 반환한다. 호스트는 `Info.plist`의 `BaseURL`(= xcconfig `BASE_URL`)에서 읽는다. 현재 Moya/Alamofire를 쓰지 않고 `WKWebView`와 `URLSession`을 직접 사용한다.
-- **스포츠 채널 스트림**: 스트림 서버는 `Referer`(iframe 서버 origin)를 확인한다. `VideoPlayerModel.httpHeaders`에 담아 `AVURLAsset`의 `AVURLAssetHTTPHeaderFieldsKey` 옵션(공개 상수가 없어 키 문자열을 직접 쓴다)으로 보낸다. 헤더가 있는 스트림은 Cast 수신기가 헤더를 보낼 수 없어 Cast 버튼과 편성표 버튼을 숨기고 전송하지 않는다. `broad.php`를 여는 웹뷰는 Cloudflare 확인 화면이 지나가야 하므로 `decidePolicyFor navigationResponse`에서 2xx 외 응답을 취소하지 않는다.
+- **스포츠 채널 스트림**: 스트림 서버는 `Referer`(iframe 서버 origin)를 확인한다. `VideoPlayerModel.httpHeaders`에 담아 `AVURLAsset`의 `AVURLAssetHTTPHeaderFieldsKey` 옵션(공개 상수가 없어 키 문자열을 직접 쓴다)으로 보낸다. 헤더가 있는 스트림은 Chromecast가 직접 받을 수 없어 편성표 버튼을 숨기고, Cast는 `CastRelayServer`(아래)로 보낸다. `broad.php`를 여는 웹뷰는 Cloudflare 확인 화면이 지나가야 하므로 `decidePolicyFor navigationResponse`에서 2xx 외 응답을 취소하지 않는다.
+- **VOD 플레이어 지원 범위**: VOD는 사이트의 웹 플레이어를 그대로 쓰며, 이 플레이어는 `MediaSource`(iPad, iOS 17.1 이상 iPhone은 `ManagedMediaSource`)로 재생한다. 두 API가 모두 없는 기기(iOS 17.0 이하 iPhone)는 재생할 수 없으므로, 모든 빌드에서 쓰는 `trackVideoFrame` 스크립트가 최상위 프레임에서 `capability`를 보내 앱이 한 번만 안내한다(`[VOD.PLAYER]`). 네이티브 `AVPlayer`로 대신 재생할 수 없다: 영상 키가 사이트 스크립트로 감싸져 있어 `AVPlayer`가 받을 수 없다. 실시간·스포츠 채널은 네이티브 `AVPlayer`라서 iOS 16에서도 된다.
+- **VOD 웹뷰**: 상단 네비게이션 바를 숨기고(`viewWillAppear`), 뒤로·앞으로 버튼과 주소창은 하단 한 줄의 Liquid Glass 바(`UIVisualEffectView(effect: UIGlassEffect())`)에 둔다. 바는 키보드 위로 따라 올라가고(`keyboardLayoutGuide`), 웹뷰 스크롤을 내리면 서서히 사라지고(fade, 숨긴 동안은 터치를 받지 않는다) 올리면 보이며 맨 위에서는 항상 보인다(`WKWebView.scrollView`의 `contentOffset`을 관찰한다. `scrollView.delegate`는 WebKit이 쓰므로 바꾸지 않는다). 주소창에는 `/경로`(저장한 URL의 호스트에 붙임), 전체 주소, 호스트만 입력할 수 있다(`VodWebViewModel.resolveUrl`). 저장하는 값은 URL 하나다. 기본값은 xcconfig `VOD_BASE_URL`(Info.plist `VodBaseURL`)이고, 설정 탭에서 저장한 값(`vod.url`)이 우선한다(`VodSettings`). 홈은 이 URL 그대로 연다. 저장하거나 되돌리면 `NotificationList.changedVodBaseUrl`로 VOD 화면이 홈을 다시 연다. http/https 외 스킴(intent, market 등)은 막고, 같은 사이트 안의 새 창만 현재 화면에서 열고 나머지(광고 팝업)는 막는다. 영상 주소 감지 결과의 토큰은 로그에 남기지 않고(쿼리 값은 길이만), 화면의 복사 버튼으로만 전체 주소를 내보낸다. 감지 스크립트는 확장자가 없는 주소도 놓치지 않도록 요청 내용이 `#EXTM3U`로 시작하는지 확인하고, 프레임마다 `frame-ready`를 보내 스크립트가 실행됐는지 알려 주고(감지 스크립트는 DEVELOP 전용이다. 모든 빌드에서는 영상이 있는 프레임을 알려 주는 작은 스크립트 `trackVideoFrame`만 넣고, 하단 바의 PiP 버튼이 그 프레임에서 `webkitSetPresentationMode`로 PiP를 켜고 끈다), 영상이 준비되면 PiP 가능 정보(`media-info`)를 보낸다. DEVELOP 빌드의 감지 목록 알림에서 `재생 가능성 점검`을 누르면 `VodMediaProbe`(임시 확인 코드, 방향이 정해지면 삭제)가 재생 목록·키·조각을 헤더 있음/없음으로 받아 보고 `[VOD.PROBE]` 로그를 남긴다.
+- **Cast 중계 서버**: `VideoPlayerModel.httpHeaders`가 있는 스트림은 `CastRelayServer.shared.start(upstream:headers:)`로 폰 안에 작은 HTTP 서버(`NWListener`)를 켜고, `http://폰IP:포트/<토큰>/playlist.m3u8`을 `application/x-mpegURL`로 Chromecast에 보낸다. 폰이 헤더를 붙여 원본에서 받아 넘기고, 재생 목록 안의 조각·키 주소는 모두 이 서버 주소로 바꾼다. 주소의 토큰이 맞지 않으면 응답하지 않고, 채널을 바꾸면 토큰을 새로 만든다. 같은 Wi-Fi(en0)에서만 동작하고, 서버가 켜져 있는 동안은 무음 오디오(`UIBackgroundModes = audio`)로 앱이 백그라운드에서 멈추지 않게 한다. Cast 연결이 끝나거나 시작에 실패하면 서버를 끈다(싱글턴이 `GCKSessionManagerListener`로 직접 등록). 키를 사이트 스크립트가 감싸는 VOD 채널은 이 방식으로 풀 수 없어 쓰지 않는다.
 - **웹뷰**: 모바일 User-Agent를 고정해서 쓰고(`customUserAgent`), 쿠키는 `HTTPCookieStorage` → `WKHTTPCookieStore`로 동기화한다. DEVELOP 빌드에서만 `isInspectable = true`를 켠다.
-- **오디오**: 재생 화면에서는 `setAudioSessionActive(true)`로 세션을 켜고 `viewDidDisappear`에서 끈다(전체 화면 모달이 덮은 경우는 제외). `AVAudioSession`의 `setCategory`·`setActive`는 블로킹 호출이므로 메인 스레드에서 부르지 않는다. `setAudioSessionActive`는 `BaseViewController+Extension.swift`의 전용 직렬 큐(`audioSessionQueue`)에서 실행하며, 오디오 세션 작업을 추가할 때도 이 큐를 쓴다. 오류는 `try?`로 버리지 않고 `DLog(level: .error)`로 남긴다. `Info.plist`의 `UIBackgroundModes = audio`, `NSBonjourServices`(`_googlecast._tcp`, `_CC1AD845._googlecast._tcp`)에 의존한다. 두 번째 값은 기본 수신 앱 ID(`kGCKDefaultMediaReceiverApplicationID` = `CC1AD845`)로, 수신 앱 ID를 바꾸면 함께 바꾼다.
+- **오디오**: 재생 화면에서는 `setAudioSessionActive(true)`로 세션을 켜고 `viewDidDisappear`에서 끈다(전체 화면 모달이 덮은 경우는 제외). `AVAudioSession`의 `setCategory`·`setActive`는 블로킹 호출이므로 메인 스레드에서 부르지 않는다. 카테고리 옵션은 카테고리마다 달라서(`allowAirPlay`·`allowBluetoothHFP`는 `playAndRecord` 전용) `.playback`에는 옵션을 넣지 않는다(넣으면 -50 오류로 카테고리가 바뀌지 않는다). `setAudioSessionActive`는 `BaseViewController+Extension.swift`의 전용 직렬 큐(`audioSessionQueue`)에서 실행하며, 오디오 세션 작업을 추가할 때도 이 큐를 쓴다. 오류는 `try?`로 버리지 않고 `DLog(level: .error)`로 남긴다. `Info.plist`의 `UIBackgroundModes = audio`, `NSBonjourServices`(`_googlecast._tcp`, `_CC1AD845._googlecast._tcp`)에 의존한다. 두 번째 값은 기본 수신 앱 ID(`kGCKDefaultMediaReceiverApplicationID` = `CC1AD845`)로, 수신 앱 ID를 바꾸면 함께 바꾼다.
 - **Cast**: 미디어 로드는 `remoteMediaClient.loadMedia(with: GCKMediaLoadRequestData)`를 쓴다(`loadMedia(_:)`과 `autoplay` 변형은 비권장·deprecated). `GCKRequestDelegate.request(_:didFailWithError:)`에서 `GCKErrorCode.cancelled`(사용자가 Cast 이용약관 거부 등)는 자동 재시도하지 않는다. `VideoPlayerViewController`는 `GCKSessionManagerListener`로 등록되어(`sessionManager.add(self)`, `deinit`에서 `remove(self)`) 연결이 끝나면(`didStart`) 기기 재생을 멈추고 현재 채널을 바로 전송한다. SDK는 리스너를 약하게 보유하므로 등록한 객체는 반드시 해제 시 제거한다.
 
 ## 4. 빌드 구성과 설정
@@ -120,8 +127,8 @@ CHANGELOG.md                     # 버전별 변경 내역(새 기능·변경·�
 
 - Bundle ID(`io.appstudio.LiveTV`), `MARKETING_VERSION`(현재 1.1.0), `CURRENT_PROJECT_VERSION`은 두 xcconfig에 각각 있다. **버전을 올릴 때는 두 파일을 같이 수정한다.** 타깃 빌드 설정(`project.pbxproj`)의 `MARKETING_VERSION`은 `$(inherited)`로 두어 xcconfig 값을 따르게 한다(Xcode General 탭에서 버전을 고치면 타깃 값이 덮어써지므로 xcconfig에서 고친다).
 - 앱 타깃에는 `LM_FORCE_LINK_GENERATION = YES`가 있다. App Intents를 쓰지 않는 앱에서 나는 `Metadata extraction skipped, no AppIntents.framework dependency found` 워닝을 없애려는 설정이다(Swift 패키지 타깃과 같은 방식). App Intents를 도입해도 그대로 둬도 된다.
-- iOS 26 타깃에서 deprecated 워닝이 나지 않도록 `UIScreen.main` 대신 `view.bounds`나 `view.window?.windowScene?.screen`을, `traitCollectionDidChange` 대신 `registerForTraitChanges`를 쓴다.
-- 환경별 값(호스트, Firebase 파일명, 스토어 ID 등)은 xcconfig 키로 추가하고 `Info.plist`에 `$(KEY)`로 노출한 뒤 `Bundle.getInfoPlistValue(forKey:)`로 읽는다. 스포츠 채널 호스트(`SPORTS_BASE_URL` → `SportsBaseURL`)는 CommonUtils의 키 목록에 없어 `Bundle.getInfoPlistValue(forKeyString:)`로 읽는다(`BaseHostUrlDefine.sportsHostURL`). 이 함수가 xcconfig 이스케이프의 백슬래시(`\/\/`)를 지우므로 `Bundle.main.infoDictionary`를 직접 읽지 않는다. 코드에 하드코딩하지 않는다.
+- iOS 17 이상에서 deprecated 워닝이 나지 않도록 `UIScreen.main` 대신 `view.bounds`나 `view.window?.windowScene?.screen`을 쓴다. `traitCollectionDidChange`는 iOS 17에서 deprecated지만 iOS 16도 지원해야 하므로 `registerForTraitChanges`(iOS 17)는 `#available`로 감싸서 쓴다.
+- 환경별 값(호스트, Firebase 파일명, 스토어 ID 등)은 xcconfig 키로 추가하고 `Info.plist`에 `$(KEY)`로 노출한 뒤 `Bundle.getInfoPlistValue(forKey:)`로 읽는다. 스포츠 채널 호스트(`SPORTS_BASE_URL` → `SportsBaseURL`)와 VOD 채널의 `VOD_BASE_URL`(홈 경로 포함 전체 URL)은 CommonUtils의 키 목록에 없어 `Bundle.getInfoPlistValue(forKeyString:)`로 읽는다(`BaseHostUrlDefine.sportsHostURL`). 이 함수가 xcconfig 이스케이프의 백슬래시(`\/\/`)를 지우므로 `Bundle.main.infoDictionary`를 직접 읽지 않는다. 코드에 하드코딩하지 않는다.
 - xcconfig의 URL은 `//`가 주석으로 해석되므로 `http:\/\/host` 형태로 이스케이프한다.
 - `GoogleService-Info.plist`, 서명·키 값은 임의로 변경·출력하지 않는다.
 - Crashlytics 수집은 기본 비활성(`setCrashlyticsCollectionEnabled(false)`)이다. 사용자 동의 흐름 없이 활성화하지 않는다.
@@ -219,7 +226,7 @@ extension ChannelListViewController: UICollectionViewDelegate { … }
 - 레이아웃이 화면 크기에 따라 다르면 기기 종류가 아니라 split view 접힘 상태, size class, 사용 가능한 폭으로 분기한다(3장 "접힘 / 펼침 분기" 참고).
 - 사용자에게 보이는 알림은 `alertWith`, `alertConfirmWith`(UIViewController 확장), 토스트는 `ToastView.show(.error, message:)`, 로딩은 `showLoading`/`hideLoading` 또는 `ProgressHUD`를 사용한다.
 
-### 6.4.1 Liquid Glass (iOS 26)
+### 6.4.1 Liquid Glass (iOS 26 이상, 그 아래는 대체 모양)
 
 시스템 바와 컨트롤은 별도 코드 없이 Liquid Glass가 적용된다. 아래 커스텀은 그 효과를 지우므로 쓰지 않는다.
 
@@ -242,13 +249,15 @@ extension ChannelListViewController: UICollectionViewDelegate { … }
 - `guard`로 조기 반환한다. 인덱스 접근 전에는 `guard list.count > indexPath.item else { return … }`처럼 범위를 확인한다.
 - 강제 언래핑(`!`)과 `try!`는 새로 추가하지 않는다. 기존의 `as! ChannelListCell` 같은 셀 캐스팅은 관례이므로 새 셀에서만 동일하게 써도 된다.
 - 문자열 리터럴 UI 문구는 한국어로 쓴다. 이미 `"cancel".localization`처럼 키를 쓰는 곳은 그 방식을 유지한다.
-- iOS 26 이상이 최소 버전이므로 iOS 26 API는 `#available` 없이 바로 쓰고, 26 이하 버전 분기를 새로 추가하지 않는다. 26 초과 API에만 분기를 둔다. 기존 코드의 `#available(iOS 12/15/16.4/18, *)` 분기는 항상 참이며, 해당 코드를 수정할 때 함께 정리한다.
+- 최소 버전은 iOS 16이다. iOS 17 이상 API(`UITab` 18, `setTabBarHidden` 18, `isInspectable` 16.4, Liquid Glass 26 등)는 `#available`로 감싸고 else에 iOS 16에서 되는 대체를 둔다. 반복되는 분기는 확장으로 모은다: 유리 버튼은 `UIButton.Configuration.adaptiveGlass(isProminent:)`, 유리 배경은 `UIVisualEffect.adaptiveGlass()`(iOS 26 미만은 `.gray()`/`.filled()`와 블러)를 쓴다. 탭바는 `UITab` 대신 `viewControllers`로 구성한다. 새 API를 쓸 때 iOS 16에서 가용한지 확인한다.
 - 주석은 한국어, `//` 한 줄 주석을 사용하며 "왜"를 설명한다. 사용하지 않는 코드는 새로 주석으로 남기지 않는다.
 
 ### 6.6 로그
 
-- `print`를 쓰지 않고 `DLog(_:level:)`을 사용한다. 레벨은 `.info`(기본), `.debug`, `.error`.
-- `DLog`는 `DEBUG` 빌드에서만 출력한다. 개인정보·쿠키·토큰을 로그로 남기지 않는다.
+- 코드에서 `print`를 직접 쓰지 않고 `DLog(_:level:)`을 사용한다. 레벨은 `.info`(기본), `.debug`, `.error`.
+- `DLog`는 `DEBUG` 빌드에서만 출력한다. `CommonFunctions.swift`의 `DLog` 안에서 `print`로 Xcode 콘솔에 출력하고(`[LEVEL] 메시지 (파일:줄)`), `.debug`·`.error` 레벨은 CommonUtils `DebugLog`가 파일(`Documents/Logs`)에도 쌓는다. CommonUtils 1.0.17의 `DebugLog(isDebugPrint: true)`는 `os.Logger` 출력인데 이 프로젝트의 Xcode 콘솔에는 나오지 않아 쓰지 않는다. 별도 로그 함수를 만들지 않는다.
+- 기능별로 검색하기 쉽게 메시지는 `[영역.기능] 이벤트 key=value` 형식으로 쓴다. 예: `DLog("[VOD.WEB] nav-start url=\(LogMask.url(text))")`. 영역은 `APP.SETTINGS`, `VOD.WEB`(웹뷰 이동·오류), `VOD.SCRIPT`(스크립트 설정·실행), `VOD.NET`(스크립트가 본 요청), `VOD.MEDIA`(감지한 영상 주소), `VOD.PIP`(영상 PiP 가능 여부), `VOD.PROBE`(감지한 주소를 앱이 받아 본 결과), `SPORTS.LIST`, `SPORTS.PLAY`를 쓰고 새 영역은 같은 형식으로 추가한다. 콘솔 검색창에 `[VOD.`처럼 영역으로, `[VOD.SCRIPT]`처럼 기능으로 거른다. 이벤트 이름은 `nav-start`, `load-failed`처럼 하이픈으로 잇는다.
+- 개인정보·쿠키·토큰을 로그로 남기지 않는다. 주소는 `LogMask.url(_:)`로 쿼리 값을 가려서 넣는다.
 - 분석용 화면 로그는 `viewDidAppear`에 주석으로 남아 있는 `AnalyticsManager.setScreenName` 형식을 참고한다(현재 비활성).
 
 ## 7. 작업 절차
