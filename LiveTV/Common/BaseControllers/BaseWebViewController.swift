@@ -98,7 +98,7 @@ class BaseWebViewController: BaseViewController {
                 $0.bottom.equalTo(self.view.safeAreaLayoutGuide.snp.top)
             }
             // iOS 26: 콘텐츠 위에 떠 있는 버튼이므로 흰 배경·그림자 대신 Liquid Glass 버튼 스타일을 쓴다.
-            var closeConfiguration = UIButton.Configuration.glass()
+            var closeConfiguration = UIButton.Configuration.adaptiveGlass()
             closeConfiguration.image = UIImage(systemName: "xmark")
             closeConfiguration.contentInsets = .zero
             let leftButton = UIButton(configuration: closeConfiguration)
