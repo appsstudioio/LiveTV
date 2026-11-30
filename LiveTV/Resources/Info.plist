@@ -8,6 +8,8 @@
 	<string>$(BASE_URL)</string>
 	<key>SportsBaseURL</key>
 	<string>$(SPORTS_BASE_URL)</string>
+	<key>VodBaseURL</key>
+	<string>$(VOD_BASE_URL)</string>
 	<key>FirebaseServiceFile</key>
 	<string>$(FIREBASE_SERVICE_FILE_NAME)</string>
 	<key>LSMinimumSystemVersion</key>

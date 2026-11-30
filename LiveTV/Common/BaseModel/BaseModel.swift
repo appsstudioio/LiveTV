@@ -17,6 +17,7 @@ public struct BaseResponseModel: Codable {
 enum NotificationList {
     case showChannelLoad // 채널 보기
     case showSportsChannelLoad // 스포츠 채널 보기
+    case changedVodBaseUrl // VOD 기본 URL 변경
 }
 
 extension NotificationList {
@@ -26,6 +27,8 @@ extension NotificationList {
             return NSNotification.Name(rawValue: "ShowChannelLoad")
         case .showSportsChannelLoad:
             return NSNotification.Name(rawValue: "ShowSportsChannelLoad")
+        case .changedVodBaseUrl:
+            return NSNotification.Name(rawValue: "ChangedVodBaseUrl")
         }
     }
 }

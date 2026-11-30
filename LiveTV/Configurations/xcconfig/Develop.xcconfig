@@ -21,6 +21,9 @@ BASE_URL = http:\/\/webtv.dothome.co.kr
 // 스포츠 채널 Base URL
 SPORTS_BASE_URL = https:\/\/www.hulk24.com
 
+// VOD 채널 기본 URL (홈 경로 포함)
+VOD_BASE_URL = https:\/\/tvwiki67.net/popular
+
 // Firebase config file
  FIREBASE_SERVICE_FILE_NAME = GoogleService-Info
 
@@ -30,6 +33,6 @@ APPSTORE_ID = 6473762430
 
 APP_GROUP_IDENTIFIER = group.io.appstudio.LiveTV.dev
 
-MARKETING_VERSION = 1.1.0
+MARKETING_VERSION = 1.2.0
 
 CURRENT_PROJECT_VERSION = 1

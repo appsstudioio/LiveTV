@@ -17,6 +17,11 @@ public class BaseHostUrlDefine {
     static var sportsHostURL: String {
         return Bundle.getInfoPlistValue(forKeyString: "SportsBaseURL")
     }
+
+    // VOD 채널의 기본 URL(홈 경로 포함). 사용자가 설정에서 바꾸면 UserDefaults 값을 쓴다(VodSettings).
+    static var vodBaseURL: String {
+        return Bundle.getInfoPlistValue(forKeyString: "VodBaseURL")
+    }
 }
 
 enum BaseUrlPathDefine {
