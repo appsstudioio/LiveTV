@@ -100,16 +100,16 @@ final class CastRelayServer: NSObject {
             self?.handle(connection)
         }
         return try await withCheckedThrowingContinuation { continuation in
-            var isResumed = false
+            // 상태 변경이 여러 번 와도 대기를 한 번만 끝낸다. 핸들러는 다른 스레드에서 불리므로 잠금으로 보호한다.
+            let resumeOnce = ResumeOnce()
             newListener.stateUpdateHandler = { [weak self] state in
-                guard isResumed == false else { return }
                 switch state {
                 case .ready:
-                    isResumed = true
+                    guard resumeOnce.take() else { return }
                     self?.listener = newListener
                     continuation.resume(returning: newListener.port?.rawValue ?? 0)
                 case .failed(let error):
-                    isResumed = true
+                    guard resumeOnce.take() else { return }
                     DLog("[CAST.RELAY] listener-failed error=\(error.localizedDescription)", level: .error)
                     continuation.resume(throwing: RelayError.startFailed)
                 default:
@@ -332,6 +332,20 @@ final class CastRelayServer: NSObject {
             return String(cString: host)
         }
         return nil
+    }
+}
+
+// 한 번만 true를 돌려주는 잠금 보호 플래그
+private final class ResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isTaken = false
+
+    func take() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if isTaken { return false }
+        isTaken = true
+        return true
     }
 }
 
