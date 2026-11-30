@@ -38,6 +38,10 @@ func DLog(_ message: Any? = "",
           line: Int = #line,
           param: [String: Any] = [:]) {
 #if DEBUG
+    // Xcode 콘솔에는 print로 바로 출력한다. DebugLog의 os.Logger 출력(isDebugPrint)은 이 프로젝트의 Xcode 콘솔에 나오지 않았다.
+    let fileName = (file as NSString).lastPathComponent
+    print("[\(level.rawValue.uppercased())] \(String(describing: message ?? "")) (\(fileName):\(line))")
+    // 파일 기록(.debug·.error)은 DebugLog가 그대로 맡는다.
     DebugLog(message, level: level, file: file, funcName: funcName, line: line, param: param)
 #else
     if level == .error {

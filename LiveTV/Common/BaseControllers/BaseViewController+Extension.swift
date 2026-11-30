@@ -97,7 +97,10 @@ extension BaseViewController {
             let session = AVAudioSession.sharedInstance()
             // 기존 동작처럼 카테고리 설정이 실패해도 활성화는 시도한다.
             do {
-                try session.setCategory(category, mode: .moviePlayback, options: [AVAudioSession.CategoryOptions.allowBluetoothHFP, .allowAirPlay, .allowBluetoothA2DP])
+                // allowAirPlay·allowBluetoothHFP는 playAndRecord 전용 옵션이라 .playback에 넣으면 -50 오류로 카테고리가 바뀌지 않는다.
+                // 재생 카테고리는 AirPlay와 Bluetooth(A2DP) 출력을 기본으로 지원하므로 옵션을 넣지 않는다.
+                let options: AVAudioSession.CategoryOptions = (category == .playAndRecord) ? [.allowBluetoothHFP, .allowAirPlay, .allowBluetoothA2DP] : []
+                try session.setCategory(category, mode: .moviePlayback, options: options)
             } catch {
                 DLog("AVAudioSession 카테고리 설정 실패 :: \(error)", level: .error)
             }
