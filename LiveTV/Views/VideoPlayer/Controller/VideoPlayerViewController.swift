@@ -33,6 +33,17 @@ final class VideoPlayerViewController: BaseViewController {
         $0.tintColor = .named(.contentPrimary)
     }
 
+    // 요청 헤더가 필요한 스트림(스포츠 채널)은 Chromecast가 직접 받을 수 없다.
+    // 이때는 폰의 중계 서버(CastRelayServer)가 헤더를 붙여 대신 받아서 넘긴다.
+    private var needsCastRelay: Bool {
+        return viewModel.info.httpHeaders.isEmpty == false
+    }
+
+    // 접힌 화면에서 목록 네비게이션에 push되어 열렸는지. 펼친 화면의 상세 칼럼은 네비게이션의 루트다.
+    private var isPushedOnList: Bool {
+        return navigationController?.viewControllers.first !== self
+    }
+
     private var playerViewController: AVPlayerViewController!
     private var player: AVPlayer!
     let viewModel: VideoPlayerViewModel
@@ -64,6 +75,11 @@ final class VideoPlayerViewController: BaseViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        // 접힌 화면에서 목록 위에 push되면 탭바를 숨긴다. split view 안의 네비게이션이라 hidesBottomBarWhenPushed가 먹지 않는다.
+        // 펼친 화면의 상세 칼럼(네비게이션의 루트)에서는 탭바를 그대로 둔다.
+        if isPushedOnList {
+            setTabBarHidden(true, animated: animated)
+        }
     }
     
     override func viewIsAppearing(_ animated: Bool) {
@@ -78,6 +94,10 @@ final class VideoPlayerViewController: BaseViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        // 뒤로 가거나 펼침으로 옮겨져 이 화면이 사라질 때만 탭바를 되돌린다. 전체 화면 모달이 덮을 때는 그대로 둔다.
+        if isPushedOnList && isMovingFromParent {
+            setTabBarHidden(false, animated: animated)
+        }
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -160,8 +180,13 @@ final class VideoPlayerViewController: BaseViewController {
             hideNavigationLeftButton(hidden: true)
         }
 
+        // 스포츠 채널은 편성표 검색(채널명 기준)이 맞지 않으므로 편성표 버튼을 두지 않는다.
         let castItem = UIBarButtonItem(customView: castButton)
-        navigationItem.rightBarButtonItems = [infoButton, castItem, fullScreenButton]
+        if needsCastRelay {
+            navigationItem.rightBarButtonItems = [castItem, fullScreenButton]
+        } else {
+            navigationItem.rightBarButtonItems = [infoButton, castItem, fullScreenButton]
+        }
         setTransparentNavigationBar()
 
         guard let url = URL(string: viewModel.info.videoUrl) else {
@@ -170,7 +195,13 @@ final class VideoPlayerViewController: BaseViewController {
             }
             return
         }
-        player = AVPlayer(url: url)
+        if viewModel.info.httpHeaders.isEmpty {
+            player = AVPlayer(url: url)
+        } else {
+            // 스트림 서버가 Referer를 확인하므로 재생 목록과 조각 요청에 헤더를 붙인다. 공개 상수가 없어 키 문자열을 직접 쓴다.
+            let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": viewModel.info.httpHeaders])
+            player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        }
         // AirPlay 활성화
         player.allowsExternalPlayback = true
         // YES: 외부 화면 모드가 활성화되면, 플레이어가 자동으로 외부 재생 모드로 전환됩니다. 재생이 완료되면 다시 외부 화면 모드로 돌아갑니다. 이 과정에서 외부 디스플레이에 짧은 전환이 보일 수 있습니다.
@@ -214,6 +245,16 @@ extension VideoPlayerViewController {
 
     private func videoPause() {
         player.pause()
+    }
+
+    // iOS 18 이상은 전용 API로 숨기고, 그 아래는 탭바를 직접 숨기고 보인다.
+    private func setTabBarHidden(_ isHidden: Bool, animated: Bool) {
+        guard let tabBarController = tabBarController else { return }
+        if #available(iOS 18.0, *) {
+            tabBarController.setTabBarHidden(isHidden, animated: animated)
+        } else {
+            tabBarController.tabBar.isHidden = isHidden
+        }
     }
 
     // 이 화면이 맨 위일 때만 쓰이는 바 모양이라 목록 화면의 바에는 영향을 주지 않는다.
@@ -269,6 +310,24 @@ extension VideoPlayerViewController {
 
 extension VideoPlayerViewController: GCKRequestDelegate {
     func castMedia(url: String, title: String) {
+        guard needsCastRelay else {
+            loadCastMedia(url: url, title: title, contentType: "video/mp4")
+            return
+        }
+        // 헤더가 필요한 스트림은 중계 서버를 켜고, 그 주소(HLS)를 Chromecast에 보낸다.
+        let headers = viewModel.info.httpHeaders
+        let isLive = viewModel.info.isLive
+        Task {
+            do {
+                try await CastRelayServer.shared.cast(url: url, title: title, headers: headers, isLive: isLive)
+            } catch {
+                DLog("[CAST.RELAY] cast-failed error=\(error.localizedDescription)", level: .error)
+                ToastView.show(.error, message: error.localizedDescription)
+            }
+        }
+    }
+
+    private func loadCastMedia(url: String, title: String, contentType: String) {
         let mediaMetadata = GCKMediaMetadata(metadataType: .movie)
         mediaMetadata.setString(title, forKey: kGCKMetadataKeyTitle)
 
@@ -279,7 +338,7 @@ extension VideoPlayerViewController: GCKRequestDelegate {
 
         let mediaInfoBuilder = GCKMediaInformationBuilder.init(contentURL: mediaURL)
         mediaInfoBuilder.streamType = GCKMediaStreamType.live
-        mediaInfoBuilder.contentType = "video/mp4"
+        mediaInfoBuilder.contentType = contentType
         mediaInfoBuilder.metadata = mediaMetadata
 
         // Cast SDK 권장 방식: loadMedia(_:) 대신 load request data로 요청한다.

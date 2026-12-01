@@ -38,9 +38,17 @@ func DLog(_ message: Any? = "",
           line: Int = #line,
           param: [String: Any] = [:]) {
 #if DEBUG
-    DebugLog(message, level: level, file: file, funcName: funcName, line: line, param: param)
-#else
-    if level == .error {
+    // Xcode 콘솔에는 print로 바로 출력한다. DebugLog의 os.Logger 출력(isDebugPrint)은 이 프로젝트의 Xcode 콘솔에 나오지 않았다.
+    let fileName = (file as NSString).lastPathComponent
+    print("[\(level.rawValue.uppercased())] \(String(describing: message ?? "")) (\(fileName):\(line))")
+#endif
+    // 파일 로그는 개발용이 아닌 실사용 빌드에서도 쌓는다. 오류와 "[영역.기능]" 태그가 붙은 로그만 남겨,
+    // 채널 목록 HTML 같은 큰 로그가 파일을 채우지 않게 한다. 설정에서 끌 수 있고, 설정의 로그 보기에서 읽는다(AppLogStore).
+    if AppLogStore.isEnabled, level == .error || String(describing: message ?? "").hasPrefix("[") {
+        DebugLoggerManager.shared.log(message, level: level, file: file, funcName: funcName, line: line, param: param)
+    }
+    // 크래시 로그 전송(Crashlytics)은 사용자 동의 흐름 없이 켜지 않으므로 보류한다.
+//    if level == .error {
 //        let logMessage = message
 //        let reasonParam: [String: Any] = param
 //        CrashlyticsManager.crashlyticLog(.error,
@@ -49,8 +57,7 @@ func DLog(_ message: Any? = "",
 //                                         file: file,
 //                                         funcName: funcName,
 //                                         line: line)
-    }
-#endif
+//    }
 }
 
 class CommonFunctions {
