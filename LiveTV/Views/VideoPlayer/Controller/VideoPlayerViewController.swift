@@ -316,12 +316,12 @@ extension VideoPlayerViewController: GCKRequestDelegate {
         }
         // 헤더가 필요한 스트림은 중계 서버를 켜고, 그 주소(HLS)를 Chromecast에 보낸다.
         let headers = viewModel.info.httpHeaders
-        Task { [weak self] in
+        let isLive = viewModel.info.isLive
+        Task {
             do {
-                let relayUrl = try await CastRelayServer.shared.start(upstream: url, headers: headers)
-                self?.loadCastMedia(url: relayUrl, title: title, contentType: "application/x-mpegURL")
+                try await CastRelayServer.shared.cast(url: url, title: title, headers: headers, isLive: isLive)
             } catch {
-                DLog("[CAST.RELAY] start-failed error=\(error.localizedDescription)", level: .error)
+                DLog("[CAST.RELAY] cast-failed error=\(error.localizedDescription)", level: .error)
                 ToastView.show(.error, message: error.localizedDescription)
             }
         }

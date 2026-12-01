@@ -7,6 +7,7 @@
 
 import UIKit
 @preconcurrency import WebKit
+import GoogleCast
 import SnapKit
 import Then
 
@@ -23,6 +24,26 @@ final class VodWebView: UIView {
         $0.layer.cornerRadius = 30
         $0.layer.cornerCurve = .continuous
         $0.clipsToBounds = true
+    }
+
+    // 상단 버튼 줄: Cast와 네이티브 재생. 영상이 Cast로 보낼 수 있는 상태일 때만 나타난다.
+    let topControlsView = UIVisualEffectView(effect: UIVisualEffect.adaptiveGlass()).then {
+        $0.layer.cornerRadius = 22
+        $0.layer.cornerCurve = .continuous
+        $0.clipsToBounds = true
+        $0.alpha = 0
+        $0.isUserInteractionEnabled = false
+    }
+
+    // Cast 버튼은 SDK가 연결 상태 아이콘을 직접 그린다.
+    let castButton = GCKUICastButton().then {
+        $0.tintColor = UIColor.named(.contentPrimary)
+    }
+
+    let nativePlayButton = UIButton(configuration: .plain()).then {
+        $0.configuration?.image = UIImage(systemName: "play.rectangle")
+        $0.configuration?.baseForegroundColor = UIColor.named(.contentPrimary)
+        $0.accessibilityLabel = "네이티브 플레이어로 재생"
     }
 
     let backButton = UIButton(configuration: .plain()).then {
@@ -60,13 +81,6 @@ final class VodWebView: UIView {
         $0.leftViewMode = .always
     }
 
-#if DEVELOP
-    let mediaButton = UIButton(configuration: .plain()).then {
-        $0.configuration?.image = UIImage(systemName: "ladybug")
-        $0.configuration?.baseForegroundColor = UIColor.named(.contentPrimary)
-        $0.accessibilityLabel = "감지된 영상 주소"
-    }
-#endif
 
     let progressView = UIProgressView(progressViewStyle: .bar).then {
         $0.progressTintColor = UIColor.named(.mainColor)
@@ -75,6 +89,7 @@ final class VodWebView: UIView {
     }
 
     private(set) var isBottomBarVisible = true
+    private var isCastAvailable = false
 
     // MARK: - init()
     override init(frame: CGRect) {
@@ -96,7 +111,9 @@ final class VodWebView: UIView {
         config.allowsInlineMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = true
         config.allowsAirPlayForMediaPlayback = true
-        config.preferences.isElementFullscreenEnabled = true
+        // isElementFullscreenEnabled는 켜지 않는다. 켜면 사이트 플레이어가 요소 전체 화면(requestFullscreen)을 써서,
+        // 이 화면 구성(하단 바, 숨긴 네비게이션 바)에서 전체 화면 전환 후 영상과 웹뷰가 비어 보인다.
+        // 끄면 iPhone Safari처럼 영상 자체의 전체 화면(네이티브 플레이어, PiP 버튼 포함)을 쓴다.
         webView = WKWebView(frame: .zero, configuration: config)
         webView.backgroundColor = UIColor.named(.backgroundColor)
         webView.allowsBackForwardNavigationGestures = true
@@ -107,14 +124,16 @@ final class VodWebView: UIView {
         webView.scrollView.contentInset.bottom = bottomInset
         webView.scrollView.verticalScrollIndicatorInsets.bottom = bottomInset
 
-        [webView, bottomBarView].forEach {
+        [webView, bottomBarView, topControlsView].forEach {
             addSubview($0)
         }
 
-        var buttons: [UIView] = [backButton, forwardButton, pipButton]
-#if DEVELOP
-        buttons.append(mediaButton)
-#endif
+        let topStackView = UIStackView(arrangedSubviews: [castButton, nativePlayButton])
+        topStackView.axis = .horizontal
+        topStackView.spacing = 4
+        topControlsView.contentView.addSubview(topStackView)
+
+        let buttons: [UIView] = [backButton, forwardButton, pipButton]
         [urlTextField, progressView].forEach {
             bottomBarView.contentView.addSubview($0)
         }
@@ -125,6 +144,23 @@ final class VodWebView: UIView {
         // 웹뷰는 상태 바 아래에서 시작한다. 이 화면은 상단 네비게이션 바를 숨긴다.
         webView.snp.makeConstraints {
             $0.top.leading.trailing.bottom.equalTo(safeAreaLayoutGuide)
+        }
+
+        // 상단 버튼 줄은 화면 맨 위 오른쪽에 떠 있다(네비게이션 바를 숨겼으므로 상태 바 아래).
+        topControlsView.snp.makeConstraints {
+            $0.top.equalTo(safeAreaLayoutGuide).offset(8)
+            $0.trailing.equalTo(safeAreaLayoutGuide).inset(12)
+            $0.height.equalTo(44)
+        }
+
+        topStackView.snp.makeConstraints {
+            $0.edges.equalToSuperview().inset(UIEdgeInsets(top: 4, left: 8, bottom: 4, right: 8))
+        }
+
+        [castButton, nativePlayButton].forEach {
+            $0.snp.makeConstraints { make in
+                make.width.height.equalTo(36)
+            }
         }
 
         // 하단 바는 키보드가 올라오면 키보드 위로 따라 올라간다.
@@ -139,7 +175,7 @@ final class VodWebView: UIView {
             $0.height.equalTo(2)
         }
 
-        // 한 줄 배치: [뒤로][앞으로][주소 입력][PiP][(개발용) 감지 목록]
+        // 한 줄 배치: [뒤로][앞으로][주소 입력][PiP]
         backButton.snp.makeConstraints {
             $0.leading.equalToSuperview().inset(8)
             $0.centerY.equalToSuperview()
@@ -153,22 +189,10 @@ final class VodWebView: UIView {
         }
 
         pipButton.snp.makeConstraints {
-#if DEVELOP
-            $0.trailing.equalTo(mediaButton.snp.leading)
-#else
-            $0.trailing.equalToSuperview().inset(8)
-#endif
-            $0.centerY.equalToSuperview()
-            $0.width.height.equalTo(40)
-        }
-
-#if DEVELOP
-        mediaButton.snp.makeConstraints {
             $0.trailing.equalToSuperview().inset(8)
             $0.centerY.equalToSuperview()
             $0.width.height.equalTo(40)
         }
-#endif
 
         urlTextField.snp.makeConstraints {
             $0.leading.equalTo(forwardButton.snp.trailing).offset(4)
@@ -190,6 +214,28 @@ extension VodWebView {
         bottomBarView.isUserInteractionEnabled = visible
         let changes: () -> Void = { [weak self] in
             self?.bottomBarView.alpha = visible ? 1 : 0
+        }
+        if animated {
+            UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseInOut, .allowUserInteraction], animations: changes)
+        } else {
+            changes()
+        }
+        updateTopControls(animated: animated)
+    }
+
+    // 영상이 Cast로 보낼 수 있는 상태가 되면 상단 버튼 줄을 보이고, 아니면 숨긴다.
+    func setCastAvailable(_ isAvailable: Bool) {
+        guard isCastAvailable != isAvailable else { return }
+        isCastAvailable = isAvailable
+        updateTopControls(animated: true)
+    }
+
+    // 상단 버튼 줄은 Cast가 가능할 때만, 그리고 하단 바와 함께 보인다.
+    private func updateTopControls(animated: Bool) {
+        let isVisible = isCastAvailable && isBottomBarVisible
+        topControlsView.isUserInteractionEnabled = isVisible
+        let changes: () -> Void = { [weak self] in
+            self?.topControlsView.alpha = isVisible ? 1 : 0
         }
         if animated {
             UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseInOut, .allowUserInteraction], animations: changes)

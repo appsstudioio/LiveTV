@@ -8,6 +8,7 @@
 import UIKit
 import AVKit
 @preconcurrency import WebKit
+import GoogleCast
 import SnapKit
 import Then
 import Combine
@@ -20,11 +21,18 @@ final class VodWebViewController: BaseViewController {
     // 스크롤 방향을 알아내려고 마지막 위치를 기억한다.
     private var lastOffsetY: CGFloat = 0
 
+    // 사이트 플레이어가 만든 Cast용 재생 목록 주소. 이 주소가 있을 때만 상단 Cast·네이티브 재생 버튼이 나타난다.
+    private var castSource: (url: String, frameUrl: String)?
+
     // 플레이어 미지원 안내를 한 번만 보여 주려고 기억한다.
     private var didShowPlayerNotice = false
 
     // 영상이 들어 있는 프레임(플레이어 iframe). PiP 버튼이 이 프레임에서 스크립트를 실행한다.
     private var videoFrameInfo: WKFrameInfo?
+
+    deinit {
+        GCKCastContext.sharedInstance().sessionManager.remove(self)
+    }
 
     // MARK: - viewDidLoad()
     override func viewDidLoad() {
@@ -45,6 +53,9 @@ final class VodWebViewController: BaseViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         // 다른 탭으로 옮겨 가면 웹 영상 재생을 멈춘다. 실시간 채널과 소리가 겹치지 않게 한다.
+        // 영상 전체 화면이 이 화면을 덮을 때도 viewDidDisappear가 불리므로, 이 탭이 아직 선택되어 있으면 멈추지 않는다.
+        guard tabBarController?.selectedViewController !== navigationController else { return }
+        DLog("[VOD.PLAYER] pause reason=tab-changed")
         subViews.webView.pauseAllMediaPlayback(completionHandler: nil)
     }
 
@@ -64,6 +75,19 @@ final class VodWebViewController: BaseViewController {
         subViews.pipButton.tapPublisher.sink { [weak self] in
             self?.togglePictureInPicture()
         }.store(in: &cancellables)
+
+        // 이미 Cast 기기에 연결되어 있으면 바로 보내고, 연결 전이면 SDK가 기기 선택 창을 띄운다(연결이 끝나면 sessionManager(_:didStart:)).
+        subViews.castButton.tapPublisher.sink { [weak self] in
+            guard GCKCastContext.sharedInstance().sessionManager.currentSession != nil else { return }
+            self?.castCurrent()
+        }.store(in: &cancellables)
+
+        subViews.nativePlayButton.tapPublisher.sink { [weak self] in
+            self?.playNatively()
+        }.store(in: &cancellables)
+
+        // 리스너는 SDK가 약하게 보유하므로 deinit에서 해제한다.
+        GCKCastContext.sharedInstance().sessionManager.add(self)
 
         // 앱 설정에서 기본 URL을 바꾸면 새 주소의 홈으로 이동한다.
         NotificationCenter.default.publisher(for: NotificationList.changedVodBaseUrl.name)
@@ -108,17 +132,6 @@ final class VodWebViewController: BaseViewController {
                 self.subViews.progressView.setProgress(Float(progress), animated: true)
             }.store(in: &cancellables)
 
-#if DEVELOP
-        subViews.mediaButton.tapPublisher.sink { [weak self] in
-            self?.showDetectedMedia()
-        }.store(in: &cancellables)
-
-        viewModel.state.mediaDetected
-            .throttle(for: .seconds(1), scheduler: DispatchQueue.main, latest: true)
-            .sink { media in
-                ToastView.show(.info, message: "영상 주소 감지: \(media.kind)")
-            }.store(in: &cancellables)
-#endif
     }
 
     private func setupUI() {
@@ -210,6 +223,49 @@ final class VodWebViewController: BaseViewController {
         }
     }
 
+    // 사이트 플레이어가 만든 Cast용 주소를 받아 둔다. 주소가 있으면 Cast·네이티브 재생 버튼이 나타난다.
+    private func handleCastSource(url: String, frameUrl: String) {
+        guard url.hasPrefix("http"), castSource?.url != url else { return }
+        castSource = (url, frameUrl)
+        DLog("[VOD.CAST] source-detected url=\(LogMask.url(url)) frame=\(LogMask.origin(frameUrl))")
+        subViews.setCastAvailable(true)
+    }
+
+    // 영상 서버는 플레이어 프레임이 속한 사이트의 Referer만 받는다. Chromecast는 헤더를 못 보내므로 폰의 중계 서버가 붙여 준다.
+    private func streamHeaders(for source: (url: String, frameUrl: String)) -> [String: String] {
+        return ["Referer": LogMask.origin(source.frameUrl) + "/"]
+    }
+
+    private func castCurrent() {
+        guard let source = castSource else { return }
+        let headers = streamHeaders(for: source)
+        let title = subViews.webView.title ?? "VOD"
+        DLog("[VOD.CAST] cast url=\(LogMask.url(source.url)) referer=\(headers["Referer"] ?? "")")
+        // 폰과 TV에서 소리가 겹치지 않도록 웹 영상은 멈춘다.
+        subViews.webView.pauseAllMediaPlayback(completionHandler: nil)
+        Task {
+            do {
+                try await CastRelayServer.shared.cast(url: source.url, title: title, headers: headers, isLive: false)
+            } catch {
+                DLog("[VOD.CAST] cast-failed error=\(error.localizedDescription)", level: .error)
+                ToastView.show(.error, message: error.localizedDescription)
+            }
+        }
+    }
+
+    // 사이트 플레이어 대신 앱의 네이티브 플레이어(AVPlayer)로 재생한다. iOS 17.1 미만 iPhone에서 사이트 플레이어가 안 될 때도 쓸 수 있다.
+    private func playNatively() {
+        guard let source = castSource else { return }
+        let title = subViews.webView.title ?? "VOD"
+        DLog("[VOD.CAST] native-play url=\(LogMask.url(source.url))")
+        subViews.webView.pauseAllMediaPlayback(completionHandler: nil)
+        let model = VideoPlayerModel(videoUrl: source.url, titleName: title, httpHeaders: streamHeaders(for: source), isLive: false)
+        let playerViewController = VideoPlayerViewController(viewModel: VideoPlayerViewModel(item: model))
+        // 이 화면은 네비게이션 바를 숨기고 있으므로, 재생 화면의 바 버튼이 보이도록 먼저 보인다. 돌아오면 viewWillAppear에서 다시 숨긴다.
+        navigationController?.setNavigationBarHidden(false, animated: false)
+        pushView(playerViewController)
+    }
+
     private func loadHome() {
         guard let url = viewModel.homeUrl else {
             DLog("[VOD.WEB] home-invalid url=\(VodSettings.baseUrl)", level: .error)
@@ -226,33 +282,6 @@ final class VodWebViewController: BaseViewController {
         subViews.webView.load(URLRequest(url: url))
     }
 
-#if DEVELOP
-    private func showDetectedMedia() {
-        let list = viewModel.detectedMedia
-        // 스크립트가 실행된 프레임과 본 요청 수를 먼저 보여 준다. 플레이어 iframe의 주소가 없으면 그 프레임에는 스크립트가 들어가지 않은 것이다.
-        let frames = viewModel.readyFrameOrigins.isEmpty ? "없음" : viewModel.readyFrameOrigins.joined(separator: "\n")
-        let header = "스크립트 실행 프레임:\n\(frames)\n요청 기록: \(viewModel.requestCount)건"
-        let body = list.isEmpty ? "감지된 영상 주소가 없습니다. 영상을 재생해 보세요." : list.map { $0.summary }.joined(separator: "\n\n")
-        let alert = UIAlertController(title: "감지된 영상 주소", message: header + "\n\n" + body, preferredStyle: .alert)
-        if list.isEmpty == false {
-            // 쿼리 값은 화면에서 가려 두고, 복사할 때만 전체 주소를 내보낸다.
-            alert.addAction(UIAlertAction(title: "전체 주소 복사", style: .default) { _ in
-                UIPasteboard.general.string = list.map { $0.fullDescription }.joined(separator: "\n\n")
-            })
-        }
-        if list.isEmpty == false {
-            // 감지한 주소를 앱이 직접 받아 보고 결과를 [VOD.PROBE] 로그로 남긴다. 네이티브 재생·Cast 가능 여부를 가리는 용도다.
-            alert.addAction(UIAlertAction(title: "재생 가능성 점검", style: .default) { [weak self] _ in
-                guard let self = self else { return }
-                ToastView.show(.info, message: "점검 중입니다. 콘솔에서 [VOD.PROBE]를 검색하세요.")
-                let media = self.viewModel.detectedMedia
-                Task { await VodMediaProbe.run(media: media) }
-            })
-        }
-        alert.addAction(UIAlertAction(title: "닫기", style: .cancel))
-        present(alert, animated: true)
-    }
-#endif
 }
 
 // MARK: - UITextFieldDelegate
@@ -284,9 +313,12 @@ extension VodWebViewController: WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         if message.name == VodWebScript.videoHandlerName {
             let body = message.body as? [String: Any]
-            if body?["kind"] as? String == "capability" {
+            switch body?["kind"] as? String {
+            case "capability":
                 handlePlayerCapability(mse: body?["mse"] as? Bool ?? false, mms: body?["mms"] as? Bool ?? false)
-            } else {
+            case "cast":
+                handleCastSource(url: body?["url"] as? String ?? "", frameUrl: body?["frame"] as? String ?? "")
+            default:
                 videoFrameInfo = message.frameInfo
             }
             return
@@ -319,6 +351,9 @@ extension VodWebViewController: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        // 다른 페이지로 이동하면 이전 영상의 Cast 주소는 쓰지 않는다.
+        castSource = nil
+        subViews.setCastAvailable(false)
         DLog("[VOD.WEB] nav-start url=\(LogMask.url(webView.url?.absoluteString ?? ""))")
     }
 
@@ -367,5 +402,20 @@ extension VodWebViewController: WKUIDelegate {
         self.alertConfirmWith(title: "alert_title".localization, message: message) { isOkay in
             completionHandler(isOkay)
         }
+    }
+}
+
+// MARK: - GCKSessionManagerListener
+extension VodWebViewController: GCKSessionManagerListener {
+
+    // 기기 선택 창에서 연결이 끝나면 보고 있던 영상을 바로 보낸다.
+    func sessionManager(_ sessionManager: GCKSessionManager, didStart session: GCKSession) {
+        DLog("[VOD.CAST] session-started hasSource=\(castSource != nil)")
+        guard castSource != nil else { return }
+        castCurrent()
+    }
+
+    func sessionManager(_ sessionManager: GCKSessionManager, didFailToStart session: GCKSession, withError error: Error) {
+        DLog("[VOD.CAST] session-failed error=\(error.localizedDescription)", level: .error)
     }
 }

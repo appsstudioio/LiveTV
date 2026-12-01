@@ -22,15 +22,6 @@ struct VodMediaModel {
     var frameOrigin: String {
         return LogMask.origin(frameUrl)
     }
-
-    var summary: String {
-        return "[\(kind)] \(maskedUrl)\n프레임: \(frameOrigin)\(isTopFrame ? " (최상위)" : "")"
-    }
-
-    // 화면의 복사 버튼으로만 내보낸다.
-    var fullDescription: String {
-        return "[\(kind)] \(url)\nframe: \(frameUrl)"
-    }
 }
 
 // 웹뷰의 모든 프레임(플레이어 iframe 포함)에 넣는 영상 주소 감지 스크립트.
@@ -57,6 +48,35 @@ enum VodWebScript {
         }
         document.addEventListener('loadedmetadata', notify, true);
         document.addEventListener('playing', notify, true);
+        // 사이트가 Cast용으로 만드는 재생 목록 주소(?cast=...)를 찾아 알려 준다. 영상·source 요소의 src에 들어간다.
+        function checkCast(value) {
+            try {
+                var text = String(value || '');
+                if (/[?&]cast=/.test(text)) {
+                    post({ kind: 'cast', url: new URL(text, location.href).href, frame: location.href });
+                }
+            } catch (e) {}
+        }
+        function hookCastSrc(proto) {
+            var descriptor = Object.getOwnPropertyDescriptor(proto, 'src');
+            if (!descriptor || !descriptor.set) { return; }
+            Object.defineProperty(proto, 'src', {
+                get: descriptor.get,
+                set: function (value) { checkCast(value); descriptor.set.call(this, value); },
+                configurable: true,
+                enumerable: descriptor.enumerable
+            });
+        }
+        try {
+            hookCastSrc(HTMLMediaElement.prototype);
+            if (window.HTMLSourceElement) { hookCastSrc(HTMLSourceElement.prototype); }
+            var originalSetAttribute = Element.prototype.setAttribute;
+            Element.prototype.setAttribute = function (name, value) {
+                if (String(name).toLowerCase() === 'src') { checkCast(value); }
+                return originalSetAttribute.apply(this, arguments);
+            };
+        } catch (e) {}
+
         // 사이트 플레이어는 MediaSource(iPad, iOS 17.1 이상의 ManagedMediaSource)로 재생한다.
         // 둘 다 없는 기기(iOS 17.0 이하 iPhone)에서는 재생할 수 없으므로 알려 준다.
         if (window === window.top) {

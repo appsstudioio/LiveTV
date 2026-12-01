@@ -10,16 +10,8 @@ import Combine
 
 final class VodWebViewModel: BaseViewModel {
 
-    struct State {
-        var mediaDetected = PassthroughSubject<VodMediaModel, Never>()
-    }
-
     // MARK: - variables
-    var state = State()
     private(set) var detectedMedia: [VodMediaModel] = []
-    // 스크립트가 실행된 프레임의 origin. 플레이어 iframe이 없으면 그 프레임에는 스크립트가 들어가지 않은 것이다.
-    private(set) var readyFrameOrigins: [String] = []
-    private(set) var requestCount = 0
 }
 
 // MARK: - 주소
@@ -55,9 +47,6 @@ extension VodWebViewModel {
         let frameOrigin = LogMask.origin(frameUrl)
         switch kind {
         case "frame-ready":
-            if readyFrameOrigins.contains(frameOrigin) == false {
-                readyFrameOrigins.append(frameOrigin)
-            }
             DLog("[VOD.SCRIPT] frame-ready top=\(isTopFrame) frame=\(LogMask.url(frameUrl))")
         case "media-info":
             DLog("[VOD.PIP] video-info \(url) frame=\(frameOrigin)")
@@ -66,7 +55,6 @@ extension VodWebViewModel {
         case "hook-error":
             DLog("[VOD.SCRIPT] hook-error target=\(url) frame=\(frameOrigin)", level: .error)
         case _ where kind.hasPrefix("req-"):
-            requestCount += 1
             DLog("[VOD.NET] \(kind) url=\(LogMask.url(url)) frame=\(frameOrigin)", level: .debug)
         default:
             addDetectedMedia(VodMediaModel(kind: kind, url: url, frameUrl: frameUrl, isTopFrame: isTopFrame))
@@ -78,13 +66,10 @@ extension VodWebViewModel {
         guard detectedMedia.contains(where: { $0.url == media.url && $0.kind == media.kind }) == false else { return }
         detectedMedia.append(media)
         DLog("[VOD.MEDIA] detected kind=\(media.kind) url=\(media.maskedUrl) frame=\(media.frameOrigin) top=\(media.isTopFrame)")
-        state.mediaDetected.send(media)
     }
 
     // 새 페이지로 이동할 때 이전 페이지의 감지 기록을 비운다.
     func clearDetectedMedia() {
         detectedMedia.removeAll()
-        readyFrameOrigins.removeAll()
-        requestCount = 0
     }
 }
