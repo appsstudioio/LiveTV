@@ -22,7 +22,7 @@ final class SettingsViewController: BaseViewController {
         setBinding()
     }
 
-    // 다른 탭에서 돌아왔을 때 저장값을 다시 보여 준다.
+    // 다른 탭이나 로그 보기에서 돌아왔을 때 저장값과 상태를 다시 보여 준다.
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         subViews.tableView.reloadData()
@@ -81,6 +81,21 @@ final class SettingsViewController: BaseViewController {
             self?.viewModel.resetVodBaseUrl()
         }
     }
+
+    // 미리 받을 조각 수를 고른다. 넓은 화면에서는 팝오버가 되므로 누른 행을 기준으로 지정한다.
+    private func showPrefetchPicker(from sourceView: UIView?) {
+        let sheet = UIAlertController(title: "미리 받을 조각", message: "많을수록 끊김이 줄지만 데이터와 메모리를 더 씁니다.", preferredStyle: .actionSheet)
+        CastRelaySettings.prefetchOptions.forEach { count in
+            let title = viewModel.prefetchTitle(count) + (count == CastRelaySettings.prefetchCount ? " ✓" : "")
+            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                self?.viewModel.savePrefetchCount(count)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = sourceView ?? view
+        sheet.popoverPresentationController?.sourceRect = sourceView?.bounds ?? view.bounds
+        present(sheet, animated: true)
+    }
 }
 
 // MARK: - UITableViewDataSource
@@ -109,14 +124,30 @@ extension SettingsViewController: UITableViewDataSource {
         var content = UIListContentConfiguration.subtitleCell()
         content.text = row.title
         content.textProperties.font = ComponentFont.r15px.font
-        content.textProperties.color = (row == .vodReset) ? .named(.error) : .named(.contentPrimary)
+        content.textProperties.color = row.isDestructive ? .named(.error) : .named(.contentPrimary)
         content.secondaryText = viewModel.value(for: row)
         content.secondaryTextProperties.font = ComponentFont.r13px.font
         content.secondaryTextProperties.color = .named(.contentTertiary)
+        // 중계 서버 상태와 주소는 아이콘으로 한눈에 보여 준다(켜짐·Wi-Fi 연결은 초록, 꺼짐은 회색, 연결 없음은 빨강).
+        if let icon = viewModel.icon(for: row) {
+            content.image = UIImage(systemName: icon.name)
+            content.imageProperties.tintColor = .named(icon.color)
+        }
         cell.contentConfiguration = content
         cell.backgroundColor = .named(.backgroundBoxColor)
-        cell.accessoryType = (row == .vodBaseUrl) ? .disclosureIndicator : .none
-        cell.selectionStyle = (row == .appVersion) ? .none : .default
+
+        // 재사용되는 셀이므로 오른쪽 부품은 매번 다시 정한다.
+        cell.accessoryView = nil
+        cell.accessoryType = (row == .vodBaseUrl || row == .relayPrefetch || row == .logView) ? .disclosureIndicator : .none
+        cell.selectionStyle = row.isReadOnly ? .none : .default
+        if row.isSwitch {
+            let toggle = UISwitch()
+            toggle.isOn = viewModel.isOn(row)
+            toggle.addAction(UIAction { [weak self, weak toggle] _ in
+                self?.viewModel.setOn(toggle?.isOn ?? false, for: row)
+            }, for: .valueChanged)
+            cell.accessoryView = toggle
+        }
         return cell
     }
 }
@@ -126,12 +157,17 @@ extension SettingsViewController: UITableViewDelegate {
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        switch viewModel.sections[indexPath.section].rows[indexPath.row] {
+        let row = viewModel.sections[indexPath.section].rows[indexPath.row]
+        switch row {
         case .vodBaseUrl:
             showVodBaseUrlEditor()
         case .vodReset:
             confirmVodReset()
-        case .appVersion:
+        case .relayPrefetch:
+            showPrefetchPicker(from: tableView.cellForRow(at: indexPath))
+        case .logView:
+            pushView(LogViewerViewController())
+        case .relayStatus, .relayAddress, .relayKeepAlive, .logEnabled, .appVersion:
             break
         }
     }
