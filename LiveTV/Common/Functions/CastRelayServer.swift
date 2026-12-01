@@ -45,6 +45,26 @@ final class CastRelayServer: NSObject {
     private var headers: [String: String] = [:]
     private var keepAlivePlayer: AVAudioPlayer?
 
+    // 조각 미리 받기: 재생이 끊기지 않도록 지금 요청된 조각 뒤의 조각 몇 개를 먼저 받아 둔다. 모두 queue에서만 다룬다.
+    private struct CachedSegment {
+        var status: Int
+        var contentType: String
+        var data: Data
+    }
+    private var segmentOrder: [String] = [] // 최근 재생 목록의 조각 주소(원본) 순서
+    private var segmentIndex: [String: Int] = [:]
+    private var cache: [String: CachedSegment] = [:]
+    private var cacheOrder: [String] = []
+    private var inFlight = Set<String>() // 미리 받는 중인 조각
+    private var pending: [String: [NWConnection]] = [:] // 미리 받는 중인 조각을 기다리는 요청
+    // 설정(CastRelaySettings)에서 바꾼 값을 다음 요청부터 쓴다.
+    private var prefetchCount: Int { return CastRelaySettings.prefetchCount }
+    private var cacheLimit: Int { return CastRelaySettings.prefetchCount + 6 }
+
+    // Cast 재생 상태 기록용
+    private var lastPlayerState = -1
+    private var bufferingCount = 0
+
     private override init() {
         super.init()
         // Cast 연결이 끝나면 화면과 관계없이 서버를 끈다. SDK는 리스너를 약하게 보유하므로 싱글턴이 직접 등록한다.
@@ -64,11 +84,89 @@ final class CastRelayServer: NSObject {
             self.origin = "http://\(ip):\(port)"
             self.upstreamPlaylist = upstreamUrl
             self.headers = headers
+            self.resetSegmentCache()
         }
-        startKeepAlive()
+        if CastRelaySettings.keepsAliveInBackground {
+            startKeepAlive()
+        }
         let relayUrl = "\(origin)/\(token)/playlist.m3u8"
         DLog("[CAST.RELAY] started origin=\(origin) upstream=\(LogMask.url(upstream)) headers=\(headers.keys.sorted().joined(separator: ","))")
+#if DEVELOP
+        // Chromecast 없이도 중계가 되는지 폰 자신에게서 확인한다. 같은 Wi-Fi의 Mac에서 아래 주소를 열어 볼 수도 있다.
+        DLog("[CAST.RELAY] test-url=\(relayUrl)")
+        let currentToken = token
+        let currentOrigin = origin
+        Task { await selfTest(port: port, token: currentToken, origin: currentOrigin) }
+#endif
         return relayUrl
+    }
+
+#if DEVELOP
+    // 폰 자신(127.0.0.1)으로 중계 주소에 접속해 재생 목록과 첫 조각을 받아 본다. 원본 서버에서 헤더를 붙여 받고,
+    // 재생 목록 안의 조각 주소가 이 서버 주소로 바뀌었는지 확인한다.
+    private func selfTest(port: UInt16, token: String, origin: String) async {
+        let local = "http://127.0.0.1:\(port)"
+        guard let playlistUrl = URL(string: "\(local)/\(token)/playlist.m3u8") else { return }
+        do {
+            let (data, response) = try await URLSession.shared.data(from: playlistUrl)
+            let http = response as? HTTPURLResponse
+            let lines = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).map(String.init)
+            let uris = lines.filter { $0.hasPrefix("#") == false }
+            let isRewritten = uris.first?.hasPrefix(origin) ?? false
+            DLog("[CAST.RELAY] selftest playlist status=\(http?.statusCode ?? 0) type=\(http?.value(forHTTPHeaderField: "Content-Type") ?? "") uris=\(uris.count) rewritten=\(isRewritten)")
+            guard let first = uris.first, let segmentUrl = URL(string: first.replacingOccurrences(of: origin, with: local)) else { return }
+            let (segment, segmentResponse) = try await URLSession.shared.data(from: segmentUrl)
+            let segmentHttp = segmentResponse as? HTTPURLResponse
+            DLog("[CAST.RELAY] selftest segment status=\(segmentHttp?.statusCode ?? 0) type=\(segmentHttp?.value(forHTTPHeaderField: "Content-Type") ?? "") bytes=\(segment.count)")
+        } catch {
+            DLog("[CAST.RELAY] selftest failed error=\(error.localizedDescription)", level: .error)
+        }
+    }
+#endif
+
+    // 중계 서버를 켜고, 연결된 Cast 기기에 HLS 영상을 보낸다. 연결된 기기가 없으면 서버만 켜 둔다.
+    // 스포츠 채널(라이브)과 VOD(끝이 있는 영상)가 함께 쓴다.
+    func cast(url: String, title: String, headers: [String: String], isLive: Bool) async throws {
+        let relayUrl = try await start(upstream: url, headers: headers)
+        guard let mediaUrl = URL(string: relayUrl) else { throw RelayError.startFailed }
+
+        let metadata = GCKMediaMetadata(metadataType: .movie)
+        metadata.setString(title, forKey: kGCKMetadataKeyTitle)
+
+        let mediaInfoBuilder = GCKMediaInformationBuilder(contentURL: mediaUrl)
+        mediaInfoBuilder.streamType = isLive ? .live : .buffered
+        mediaInfoBuilder.contentType = "application/x-mpegURL"
+        mediaInfoBuilder.metadata = metadata
+
+        let loadRequestBuilder = GCKMediaLoadRequestDataBuilder()
+        loadRequestBuilder.mediaInformation = mediaInfoBuilder.build()
+        loadRequestBuilder.autoplay = true
+
+        guard let client = GCKCastContext.sharedInstance().sessionManager.currentSession?.remoteMediaClient else {
+            DLog("[CAST.RELAY] cast skipped reason=no-session")
+            return
+        }
+        // 재생 상태 변화(버퍼링, 끝, 오류)를 [CAST.STATE] 로그로 남긴다.
+        client.remove(self)
+        client.add(self)
+        lastPlayerState = -1
+        bufferingCount = 0
+        client.loadMedia(with: loadRequestBuilder.build())
+        DLog("[CAST.RELAY] cast loaded isLive=\(isLive) title=\(title)")
+    }
+
+    // 설정 화면에 보여 줄 현재 상태. 서버가 켜져 있는지와 접속 포트다.
+    var isRunning: Bool {
+        return queue.sync { listener != nil }
+    }
+
+    var listeningPort: UInt16? {
+        return queue.sync { listener?.port?.rawValue }
+    }
+
+    // Chromecast가 접속할 폰의 Wi-Fi 주소. Wi-Fi에 연결되어 있지 않으면 nil이다.
+    static var wifiAddress: String? {
+        return wifiIPv4Address()
     }
 
     func stop() {
@@ -182,35 +280,127 @@ final class CastRelayServer: NSObject {
             return
         }
 
-        var request = URLRequest(url: upstreamUrl)
-        request.timeoutInterval = 15
-        headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
-        if let range = lines.first(where: { $0.lowercased().hasPrefix("range:") }) {
-            request.setValue(range.dropFirst("range:".count).trimmingCharacters(in: .whitespaces), forHTTPHeaderField: "Range")
-        }
+        let range = lines.first(where: { $0.lowercased().hasPrefix("range:") })
+            .map { String($0.dropFirst("range:".count)).trimmingCharacters(in: .whitespaces) }
+        serve(upstreamUrl, range: range, on: connection)
+    }
 
-        session.dataTask(with: request) { [weak self] data, response, error in
-            guard let self = self else { return }
-            guard let data = data, let http = response as? HTTPURLResponse else {
-                DLog("[CAST.RELAY] upstream-failed url=\(LogMask.url(upstreamUrl.absoluteString)) error=\(error?.localizedDescription ?? "")", level: .error)
-                self.send(status: 502, on: connection)
+    // 요청된 주소를 돌려준다. 미리 받아 둔 조각이 있으면 바로, 받는 중이면 끝나기를 기다렸다가, 없으면 원본에서 받는다.
+    private func serve(_ upstreamUrl: URL, range: String?, on connection: NWConnection) {
+        let key = upstreamUrl.absoluteString
+        if range == nil, segmentIndex[key] != nil {
+            if let cached = cache.removeValue(forKey: key) {
+                cacheOrder.removeAll { $0 == key }
+                DLog("[CAST.RELAY] served-cached bytes=\(cached.data.count) url=\(LogMask.url(key))", level: .debug)
+                send(status: cached.status, headers: ["Content-Type": cached.contentType], body: cached.data, on: connection)
+                prefetch(after: key)
                 return
             }
-            var body = data
-            var contentType = http.value(forHTTPHeaderField: "Content-Type") ?? "application/octet-stream"
-            // 재생 목록이면 안의 주소를 모두 이 서버 주소로 바꾼다.
-            if let text = String(data: data.prefix(16), encoding: .utf8), text.hasPrefix("#EXTM3U"),
-               let playlist = String(data: data, encoding: .utf8) {
-                body = Data(self.rewrite(playlist: playlist, base: upstreamUrl).utf8)
-                contentType = "application/vnd.apple.mpegurl"
+            if inFlight.contains(key) {
+                pending[key, default: []].append(connection)
+                return
             }
-            DLog("[CAST.RELAY] served status=\(http.statusCode) type=\(contentType) bytes=\(body.count) url=\(LogMask.url(upstreamUrl.absoluteString))", level: .debug)
-            var extra: [String: String] = ["Content-Type": contentType]
-            if let contentRange = http.value(forHTTPHeaderField: "Content-Range") {
-                extra["Content-Range"] = contentRange
+        }
+        fetchUpstream(upstreamUrl, range: range, on: connection)
+    }
+
+    private func makeRequest(_ url: URL, range: String?) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+        if let range = range {
+            request.setValue(range, forHTTPHeaderField: "Range")
+        }
+        return request
+    }
+
+    private func fetchUpstream(_ upstreamUrl: URL, range: String?, on connection: NWConnection) {
+        let key = upstreamUrl.absoluteString
+        let started = Date()
+        session.dataTask(with: makeRequest(upstreamUrl, range: range)) { [weak self] data, response, error in
+            guard let self = self else { return }
+            self.queue.async {
+                guard let data = data, let http = response as? HTTPURLResponse else {
+                    DLog("[CAST.RELAY] upstream-failed url=\(LogMask.url(key)) error=\(error?.localizedDescription ?? "")", level: .error)
+                    self.send(status: 502, on: connection)
+                    return
+                }
+                let upstreamMs = Int(Date().timeIntervalSince(started) * 1000)
+                var body = data
+                var contentType = http.value(forHTTPHeaderField: "Content-Type") ?? "application/octet-stream"
+                // 재생 목록이면 안의 주소를 모두 이 서버 주소로 바꾼다.
+                if let text = String(data: data.prefix(16), encoding: .utf8), text.hasPrefix("#EXTM3U"),
+                   let playlist = String(data: data, encoding: .utf8) {
+                    body = Data(self.rewrite(playlist: playlist, base: upstreamUrl).utf8)
+                    contentType = "application/vnd.apple.mpegurl"
+                }
+                // upstreamMs가 길면 원본 서버나 폰의 인터넷이 느린 것이다.
+                DLog("[CAST.RELAY] served status=\(http.statusCode) type=\(contentType) bytes=\(body.count) upstreamMs=\(upstreamMs) url=\(LogMask.url(key))", level: .debug)
+                var extra: [String: String] = ["Content-Type": contentType]
+                if let contentRange = http.value(forHTTPHeaderField: "Content-Range") {
+                    extra["Content-Range"] = contentRange
+                }
+                self.send(status: http.statusCode, headers: extra, body: body, on: connection)
+                if range == nil, self.segmentIndex[key] != nil {
+                    self.prefetch(after: key)
+                }
             }
-            self.send(status: http.statusCode, headers: extra, body: body, on: connection)
         }.resume()
+    }
+
+    // MARK: - 조각 미리 받기
+    private func resetSegmentCache() {
+        segmentOrder = []
+        segmentIndex = [:]
+        cache = [:]
+        cacheOrder = []
+        pending = [:]
+    }
+
+    // 방금 요청된 조각 뒤의 조각 몇 개를 미리 받아 둔다. 플레이어가 순서대로 요청하므로 다음 요청이 바로 처리된다.
+    private func prefetch(after key: String) {
+        guard prefetchCount > 0, let index = segmentIndex[key], index + 1 < segmentOrder.count else { return }
+        let end = min(index + prefetchCount, segmentOrder.count - 1)
+        for next in segmentOrder[(index + 1)...end] {
+            guard cache[next] == nil, inFlight.contains(next) == false,
+                  let url = URL(string: next), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { continue }
+            inFlight.insert(next)
+            let started = Date()
+            session.dataTask(with: makeRequest(url, range: nil)) { [weak self] data, response, _ in
+                guard let self = self else { return }
+                self.queue.async {
+                    self.inFlight.remove(next)
+                    let waiting = self.pending.removeValue(forKey: next) ?? []
+                    guard let data = data, let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                        // 미리 받기에 실패했으면 기다리던 요청은 일반 요청으로 다시 받는다.
+                        waiting.forEach { self.fetchUpstream(url, range: nil, on: $0) }
+                        return
+                    }
+                    let segment = CachedSegment(status: 200,
+                                                contentType: http.value(forHTTPHeaderField: "Content-Type") ?? "application/octet-stream",
+                                                data: data)
+                    DLog("[CAST.RELAY] prefetched bytes=\(data.count) upstreamMs=\(Int(Date().timeIntervalSince(started) * 1000)) waiting=\(waiting.count) url=\(LogMask.url(next))", level: .debug)
+                    if waiting.isEmpty {
+                        self.storeCache(next, segment)
+                    } else {
+                        waiting.forEach {
+                            self.send(status: segment.status, headers: ["Content-Type": segment.contentType], body: segment.data, on: $0)
+                        }
+                        self.prefetch(after: next)
+                    }
+                }
+            }.resume()
+        }
+    }
+
+    private func storeCache(_ key: String, _ segment: CachedSegment) {
+        cache[key] = segment
+        cacheOrder.append(key)
+        // 메모리를 아끼려고 오래된 것부터 버린다.
+        while cacheOrder.count > cacheLimit {
+            let oldest = cacheOrder.removeFirst()
+            cache.removeValue(forKey: oldest)
+        }
     }
 
     private func send(status: Int, headers: [String: String] = [:], body: Data = Data(), on connection: NWConnection) {
@@ -234,7 +424,8 @@ final class CastRelayServer: NSObject {
     // MARK: - 재생 목록 바꾸기
     private func rewrite(playlist: String, base: URL) -> String {
         let uriPattern = try? NSRegularExpression(pattern: "URI=\"([^\"]*)\"")
-        return playlist.components(separatedBy: .newlines).map { rawLine -> String in
+        var segments: [String] = []
+        let rewritten = playlist.components(separatedBy: .newlines).map { rawLine -> String in
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             guard line.isEmpty == false else { return "" }
             if line.hasPrefix("#") {
@@ -248,8 +439,22 @@ final class CastRelayServer: NSObject {
                 }
                 return result
             }
+            if let absolute = URL(string: line, relativeTo: base)?.absoluteURL.absoluteString {
+                segments.append(absolute)
+            }
             return proxied(line, base: base)
         }.joined(separator: "\n")
+
+        // 조각이 있는 재생 목록이면 순서를 기억해 미리 받기에 쓴다(새 재생 목록이 오면 바뀐다).
+        if playlist.contains("#EXTINF") {
+            var index: [String: Int] = [:]
+            for (offset, segment) in segments.enumerated() where index[segment] == nil {
+                index[segment] = offset
+            }
+            segmentOrder = segments
+            segmentIndex = index
+        }
+        return rewritten
     }
 
     private func proxied(_ reference: String, base: URL) -> String {
@@ -332,6 +537,22 @@ final class CastRelayServer: NSObject {
             return String(cString: host)
         }
         return nil
+    }
+}
+
+// MARK: - GCKRemoteMediaClientListener
+extension CastRelayServer: GCKRemoteMediaClientListener {
+
+    // 재생 상태가 바뀔 때만 남긴다. state: 1 idle, 2 playing, 3 paused, 4 buffering, 5 loading.
+    // idle일 때 idleReason: 1 finished, 2 cancelled, 3 interrupted, 4 error.
+    // 버퍼링 횟수가 많으면 중계가 느린 것이고, idleReason 4면 수신기가 영상을 받지 못해 멈춘 것이다.
+    func remoteMediaClient(_ client: GCKRemoteMediaClient, didUpdate mediaStatus: GCKMediaStatus?) {
+        guard let status = mediaStatus else { return }
+        let state = Int(status.playerState.rawValue)
+        guard state != lastPlayerState else { return }
+        lastPlayerState = state
+        if state == 4 { bufferingCount += 1 }
+        DLog("[CAST.STATE] state=\(state) idleReason=\(status.idleReason.rawValue) bufferingCount=\(bufferingCount) position=\(Int(client.approximateStreamPosition()))")
     }
 }
 
