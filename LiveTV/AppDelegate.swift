@@ -23,21 +23,12 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // Firebase logger setting
         FirebaseConfiguration.shared.setLoggerLevel(.min)
         Analytics.setAnalyticsCollectionEnabled(true)
-        Crashlytics.crashlytics().setCrashlyticsCollectionEnabled(false)
-        Crashlytics.crashlytics().checkForUnsentReports { hasUnsentReport in
-            let hasUserConsent = false
-            // ...get user consent.
-            if hasUserConsent && hasUnsentReport {
-                Crashlytics.crashlytics().sendUnsentReports()
-            } else {
-                Crashlytics.crashlytics().deleteUnsentReports()
-            }
-        }
+        // 개인용 앱이라 동의 화면 없이 수집한다. 크래시 리포트는 다음 실행 때 자동으로 올라간다.
+        Crashlytics.crashlytics().setCrashlyticsCollectionEnabled(true)
 
-        // Detect when a crash happens during your app's last run.
+        // 지난 실행에서 크래시가 났으면 로그 파일에도 남긴다.
         if Crashlytics.crashlytics().didCrashDuringPreviousExecution() {
-          // ...notify the user.
-            DLog("Notify the user. didCrashDuringPreviousExecution")
+            DLog("[APP.CRASH] previous-run-crashed", level: .error)
         }
 
         CommonFunctions.kingfisherConfig()
