@@ -412,6 +412,8 @@ extension VodWebViewController: GCKSessionManagerListener {
     func sessionManager(_ sessionManager: GCKSessionManager, didStart session: GCKSession) {
         DLog("[VOD.CAST] session-started hasSource=\(castSource != nil)")
         guard castSource != nil else { return }
+        // 이 화면이 보이지 않을 때(네이티브 재생 화면이 위에 있거나 다른 탭일 때)는 그 화면이 보내므로 중복해서 보내지 않는다.
+        guard view.window != nil else { return }
         castCurrent()
     }
 

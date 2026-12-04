@@ -78,24 +78,25 @@ final class CastRelayServer: NSObject {
         guard let ip = Self.wifiIPv4Address() else { throw RelayError.noNetwork }
 
         let port = try await ensureListening()
-        queue.sync {
+        // token과 origin은 queue에서 바뀌므로, 바꾼 값을 같은 자리에서 꺼내 쓴다.
+        // 두 곳에서 동시에 start()를 불러도 문자열을 읽는 중에 쓰는 일이 없도록 queue 밖에서는 읽지 않는다.
+        let (currentOrigin, currentToken) = queue.sync { () -> (String, String) in
             // 채널을 바꾸면 이전 주소는 쓸 수 없게 토큰을 새로 만든다.
             self.token = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
             self.origin = "http://\(ip):\(port)"
             self.upstreamPlaylist = upstreamUrl
             self.headers = headers
             self.resetSegmentCache()
+            return (self.origin, self.token)
         }
         if CastRelaySettings.keepsAliveInBackground {
             startKeepAlive()
         }
-        let relayUrl = "\(origin)/\(token)/playlist.m3u8"
-        DLog("[CAST.RELAY] started origin=\(origin) upstream=\(LogMask.url(upstream)) headers=\(headers.keys.sorted().joined(separator: ","))")
+        let relayUrl = "\(currentOrigin)/\(currentToken)/playlist.m3u8"
+        DLog("[CAST.RELAY] started origin=\(currentOrigin) upstream=\(LogMask.url(upstream)) headers=\(headers.keys.sorted().joined(separator: ","))")
 #if DEVELOP
         // Chromecast 없이도 중계가 되는지 폰 자신에게서 확인한다. 같은 Wi-Fi의 Mac에서 아래 주소를 열어 볼 수도 있다.
         DLog("[CAST.RELAY] test-url=\(relayUrl)")
-        let currentToken = token
-        let currentOrigin = origin
         Task { await selfTest(port: port, token: currentToken, origin: currentOrigin) }
 #endif
         return relayUrl
@@ -126,6 +127,9 @@ final class CastRelayServer: NSObject {
 
     // 중계 서버를 켜고, 연결된 Cast 기기에 HLS 영상을 보낸다. 연결된 기기가 없으면 서버만 켜 둔다.
     // 스포츠 채널(라이브)과 VOD(끝이 있는 영상)가 함께 쓴다.
+    // Cast SDK(GCKRemoteMediaClient)는 메인 스레드에서만 부를 수 있다. start()를 기다린 뒤에는 다른 스레드로 돌아올 수 있으므로
+    // 이 함수 전체를 메인에서 실행한다(start()는 자체로 다른 스레드에서 돈다).
+    @MainActor
     func cast(url: String, title: String, headers: [String: String], isLive: Bool) async throws {
         let relayUrl = try await start(upstream: url, headers: headers)
         guard let mediaUrl = URL(string: relayUrl) else { throw RelayError.startFailed }
